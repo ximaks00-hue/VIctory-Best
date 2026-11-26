@@ -101,6 +101,10 @@ if ($Safe) {
     # Belt-and-suspenders: engine default already waits; keep explicit for Safe.
     $settings['VICTORY_FILL_WAIT'] = '1'
     Write-Host "Safe: ASYNC_SUBMIT=0 WATCH_RESERVATION=0 QUEUE2=0 FILL_WAIT=1. RT off unless -RayTracing."
+} else {
+    # Engines are ASYNC opt-in (`=1`); Unsafe must turn it on explicitly.
+    $settings['VICTORY_ASYNC_SUBMIT'] = '1'
+    Write-Host "Unsafe: ASYNC_SUBMIT=1 (deferred title-addr UAF risk until pin rewrite)."
 }
 
 if ($Vendor -eq 'nvidia') {
