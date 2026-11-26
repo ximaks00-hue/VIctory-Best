@@ -76,10 +76,10 @@ Higher rank = better value ÷ conflict, still **portable**. Everything in §Land
 | `7ac1f54` (#2395) | POPS collision id in ordered sections not seeded to avoid `wave_id + ~collision_id == 0` footgun. |
 | `120233c` (#2448) | `Lower::konst` does not ignore guarded/modified `v_mov_b32`. |
 | `4a53da7` (#2306) | No `kill_exit` — loops that exit to a no-output end are not treated as non-discard. |
-| `136e39d` (#2455) | Armed pages whose alias cannot be guarded do not stay marked changed. |
-| `106377d` (#2377) | Partial refresh of an armed page does not update saved bytes coverage. |
-| `384b0c0` (#2239) | Watch does not save a page's old bytes before opening a guard (Marvisak `watch.rs`). |
-| watch | No `guard_aliases` in `watch.rs` (donor merges overlapping guard pairs). |
+| `136e39d` (#2455) | Alias that cannot be guarded: NVIDIA `guard_aliases` keeps the block not clean; AMD `cover` already did. Saved-byte half blocked (`_marvisak_watch_chain_port.md`). |
+| `106377d` (#2377) | **Blocked** — no `Tracked::saved` / `refreshed`. Submission snapshot is `Shadow::before`; `merge_under_writes` already updates it. |
+| `384b0c0` (#2239) | **Partial** — dirty/`PUBLISHED` bits clear before `VirtualProtect` (NVIDIA `release`, AMD `unguard`). No per-fault byte save. |
+| watch | `guard_aliases` is in NVIDIA `watch.rs`. AMD uses `cover` (same “stay changed” result). |
 
 ### Deferred / research (not next)
 

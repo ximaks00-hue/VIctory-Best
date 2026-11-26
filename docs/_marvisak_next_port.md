@@ -29,7 +29,7 @@ The gap-audit list does not fit both engines as a small splice. Each still has a
 | `4a53da7` kill_exit | Donor `Lanes::kill_exit` / `discards`. Best's `structure.rs` has `Lanes` and no discard set. The test asserts `s.discards`. |
 | `7ac1f54` POPS seed | Donor seeds `self.pops` when `initialized_sgprs == n + 1`. NVIDIA has no ordered-section seed. AMD's `pops_collision` is a different heuristic and already returns 0. The test is a WARP draw in `synthetic_tests.rs`. |
 | `366a978` / `120233c` | `dead_on_edge` and `Lower::konst` are not in either `lower.rs`. Best tracks missing values with `stale`, not that edge liveness. |
-| `136e39d` / `106377d` | `guard_aliases`, `Tracked::saved`, and `Tracked::refreshed` are not in either `watch.rs` / `shadow.rs`. |
+| `136e39d` / `106377d` | `Tracked::saved` / `refreshed` and `copy_back_marked` are not in either tree. `guard_aliases` (keep a block changed when another mapping cannot be guarded) is NVIDIA `watch.rs` and AMD `cover`. See `_marvisak_watch_chain_port.md`. |
 
 ## Test
 

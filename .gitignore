@@ -1,0 +1,27 @@
+engine/target/
+engine-amd/target/
+**/target/
+*.pdb
+.vs/
+.idea/
+CARGO_TARGET_DIR_local/
+*.exe
+!scripts/
+
+# Nested engine git metadata (engines are vendored as source trees here)
+engine/.git/
+engine-amd/.git/
+**/.git.__parked__/
+
+# Local playtest dumps / scratch (not product)
+engine/diagnostics/run-*
+engine-amd/diagnostics/run-*
+_xor_*
+_xor_extract/
+
+# Local game paths / secrets
+**/victory.toml
+.env
+.env.*
+*.pem
+*.key

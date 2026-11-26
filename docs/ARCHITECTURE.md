@@ -68,10 +68,10 @@ If the user has a **split layout** (exe next to a data folder), `GameDir.ps1` ma
 
 | Mode | Meaning |
 |---|---|
-| **Safe** (product default) | `ASYNC_SUBMIT=0` + related stabilisers. Correctness over peak FPS until pin rewrite. |
+| **Safe** (product default) | `ASYNC_SUBMIT=0` + related stabilisers. Pin rewrite landed; Safe keeps ASYNC off until product A/B. |
 | **Unsafe** | Aggressive mid-risk; opt-in only. |
 | **Residency** (product default in `Play.ps1`) | Measured memory pressure path (pareto-residency knobs). |
-| **Port** | AMD `PORT_*` opt-in; incomplete Claims/GUARD_HOT — never silent default. |
+| **Port** | AMD `PORT_*` opt-in. Claims/GUARD_HOT landed, still off unless `VICTORY_PORT_GUARD=1` (`docs/_port_guard_claims_port.md`). NVIDIA has no port #6. |
 | **RayTracing** | Off by default; dump-needed for removal bugs. |
 
 Console profile: **Series X** = title-correct memory; **Series S** = performance preset (`-SeriesS`).

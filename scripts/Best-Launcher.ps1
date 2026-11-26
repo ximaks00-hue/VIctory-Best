@@ -146,6 +146,16 @@ $rtTip = New-Object Windows.Forms.ToolTip
 $rtTip.SetToolTip($rt, 'Off by default. Device-removal risk — leave unchecked for long sessions.')
 $form.Controls.Add($rt)
 
+L 'FSR 4K' 20 280 | Out-Null
+$fsr = New-Object Windows.Forms.ComboBox
+$fsr.Location = New-Object Drawing.Point(78, 276); $fsr.Width = 120
+$fsr.DropDownStyle = 'DropDownList'
+[void]$fsr.Items.AddRange(@('off', 'quality', 'balanced', 'performance'))
+$fsr.SelectedItem = 'off'
+$fsrTip = New-Object Windows.Forms.ToolTip
+$fsrTip.SetToolTip($fsr, 'Opt-in AMD upscale. Needs VICTORY_FIDELITYFX_DIR. Off keeps Safe defaults.')
+$form.Controls.Add($fsr)
+
 $seriesS = New-Object Windows.Forms.CheckBox
 $seriesS.Text = 'Series S'; $seriesS.Location = New-Object Drawing.Point(270, 278); $seriesS.AutoSize = $true
 $ssTip = New-Object Windows.Forms.ToolTip
@@ -230,6 +240,9 @@ $run.Add_Click({
     if (-not $residency.Checked) { $args += '-NoResidency' }
     if ($rt.Checked) { $args += '-RayTracing' }
     if ($seriesS.Checked) { $args += '-SeriesS' }
+    if ($fsr.SelectedItem -and [string]$fsr.SelectedItem -ne 'off') {
+        $args += @('-Fsr4K', [string]$fsr.SelectedItem)
+    }
     Say "Starting: Play.ps1 $($args -join ' ')"
     Start-VictoryPowershellScript -ScriptPath $play -ScriptArgs $args -WorkingDirectory $Best
 })

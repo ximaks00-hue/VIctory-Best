@@ -10,21 +10,21 @@
 - **Stability:** fence wait harden + RTV/DSV fence-retire; NVIDIA fill_ahead default-wait; host! soft-fail; descriptor `record_key` probe; residency critical caps; Best **Safe by default** (`ASYNC_SUBMIT=0`; `-Unsafe` for aggressive).
 - **Writeback:** gated `VICTORY_WRITEBACK=1` (default **off**); NVIDIA range Mapping; AMD Owners + global Mapping kept.
 - **AMD PORT:** CBV / GUARD host plan / JOURNAL heaps + Notes 64-shard; OUTPUT/scale; Claims/GUARD_HOT still deferred.
-- **Ambient sky capture** both engines (raise sample deferred); cool_fox LOD undef; victory-fork +4 on NVIDIA.
+- **Ambient sky** both engines: raise samples the captured paraboloid (`docs/_sky_raise_sample_port.md`); cool_fox LOD undef; victory-fork +4 on NVIDIA.
 - Historical ranks 1–11 + POPS/release_tables/0061/SHOW_AFTER/QUICK_FIND still absorbed.
 
 ## What remains
 
 | Priority | Item | Notes |
 | ---: | --- | --- |
-| Critical | ASYNC_SUBMIT UAF pin rewrite | Code still `on unless =0`; Best scripts default Safe; full pin not done |
+| Critical | ASYNC_SUBMIT UAF pin rewrite | **Landed** `_async_submit_pin_port.md`; engines opt-in `=1`; Safe still off |
 | Critical | Device removal `0x887A0005` | Needs dump / DRED playtest |
 | Critical | RAYS ~1.5m removal | Keep RT off (`-RayTracing` opt-in only) |
 | High | Writeback half-port | AMD global `RwLock<()>`; relay/stall deferred — **not** product default |
 | High | xmem `title_used` | Fixed to prefer physical pages (was PagefileUsage) |
 | High | No dump / playtest | Best HEADs unmeasured in-game |
 | High | Dual-engine fork | signatures / VIEW_ADDRESSES — by design |
-| High | Black shadows | no RT GI; sky capture yes, raise sample no |
+| High | Black shadows | Stand-in raise now samples captured sky; RT GI still off, so true traced GI is not back |
 | High | `dead_on_edge` | blocked fill_phis; half-port forbidden |
 | High | UMA / sync memory ceiling | deferred (0062/0063) |
 | Medium | auto-vendor NVIDIA-first | when both GPUs present |
@@ -38,7 +38,7 @@
 
 | Category | Items |
 | --- | --- |
-| **Defer** | UMA 0062/0063; xcl UMA (GPL-2); Claims/GUARDS RwLock; writeback relay/stall; sky raise sample |
+| **Defer** | UMA 0062/0063; xcl UMA (GPL-2); Claims/GUARDS RwLock; writeback relay/stall |
 | **Skip** | memory_mark, 0055/0058; dead_on_edge half-port |
 | **Blocked** | Full game playtest (no dump) |
 

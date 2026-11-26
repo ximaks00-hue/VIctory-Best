@@ -1,8 +1,9 @@
-﻿# VIctory-Best backend presets. Prefer product entry: .\scripts\Play.ps1 -GameDir ...
+# VIctory-Best backend presets. Prefer product entry: .\scripts\Play.ps1 -GameDir ...
 #
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor auto
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Unsafe
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Residency -SeriesS
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd -Fsr4K balanced
 #
 # Build: .\scripts\build-best.ps1 -Vendor both -Build diag
 # Model: docs/ARCHITECTURE.md
@@ -18,6 +19,7 @@ param(
     [switch]$Residency,
     [switch]$Bake,
     [switch]$Fsr,
+    [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [switch]$SeriesS,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
@@ -88,12 +90,10 @@ $settings = [ordered]@{
     VICTORY_WATCH_RESERVATION    = '1'   # kelvaroq 0045; one GetWriteWatch / reservation
 }
 
-# ASYNC_SUBMIT / WATCH_RESERVATION / QUEUE2 default-on in code; Safe opts out.
-# ASYNC_SUBMIT=1 deferred CPU steps hold raw title addrs (UAF) — use -Safe until
-# pin/settle rewrite; remaining risk documented in docs/_remaining_fixes.md.
-# ASYNC_PRESENT is NVIDIA-only (AMD present already rides the behind line).
-# QUEUE2 is NVIDIA-only (both copy engines). AMD ignores the variable.
-# FILL_WAIT is NVIDIA fill_ahead; AMD has no equivalent (ignored if set).
+# ASYNC_SUBMIT is opt-in in engines; Safe keeps it off (other stabilisers too).
+# Pin rewrite: Fill owns bytes, early Refresh, Detached mapping pins —
+# docs/_async_submit_pin_port.md. ASYNC_PRESENT NVIDIA-only; QUEUE2 NVIDIA-only;
+# FILL_WAIT NVIDIA fill_ahead (AMD ignores).
 if ($Safe) {
     $settings['VICTORY_ASYNC_SUBMIT'] = '0'
     $settings['VICTORY_WATCH_RESERVATION'] = '0'
@@ -102,10 +102,15 @@ if ($Safe) {
     $settings['VICTORY_FILL_WAIT'] = '1'
     Write-Host "Safe: ASYNC_SUBMIT=0 WATCH_RESERVATION=0 QUEUE2=0 FILL_WAIT=1. RT off unless -RayTracing."
 } else {
-    # Engines are ASYNC opt-in (`=1`); Unsafe must turn it on explicitly.
+    # Engines are ASYNC opt-in (`=1`); Unsafe turns it on (title memory pinned).
     $settings['VICTORY_ASYNC_SUBMIT'] = '1'
-    Write-Host "Unsafe: ASYNC_SUBMIT=1 (deferred title-addr UAF risk until pin rewrite)."
+    Write-Host "Unsafe: ASYNC_SUBMIT=1 (title memory pinned; see _async_submit_pin_port.md)."
 }
+
+# Neptune_VI: sanitize GPU-written indirect args once, then run checked-raw
+# singles (`INDIRECT_RAW=3`). Opt out with -More @{ VICTORY_CLAMP_AFTER_WRITER='0'; VICTORY_INDIRECT_RAW='0' }.
+$settings['VICTORY_CLAMP_AFTER_WRITER'] = '1'
+$settings['VICTORY_INDIRECT_RAW'] = '3'
 
 if ($Vendor -eq 'nvidia') {
     # Measured on RTX 4070 (victory-fork README / diagnostics)
@@ -116,7 +121,7 @@ if ($Vendor -eq 'nvidia') {
     $settings['VICTORY_AMBIENT']      = '0.6' # stand-in from 7900XTX/Belobug
     $settings['VICTORY_SHOW_AFTER']   = '1'   # defer bindless publish until upload lands
     # fill_ahead defaults to wait; belt-and-suspenders (opt out with =0).
-    if (-not $settings.ContainsKey('VICTORY_FILL_WAIT')) {
+    if (-not $settings.Contains('VICTORY_FILL_WAIT')) {
         $settings['VICTORY_FILL_WAIT'] = '1'
     }
     if (-not $Safe) {
@@ -212,18 +217,21 @@ if ($RayTracing) {
     $settings['VICTORY_BVH_BUILDER'] = '1'
     Write-Host "Ray tracing opted in (BVH_BUILDER=1). Keep off for stability on long sessions."
 }
-if ($Bake -and -not $settings.ContainsKey('VICTORY_BAKE_UPLOAD')) {
+if ($Bake -and -not $settings.Contains('VICTORY_BAKE_UPLOAD')) {
     $settings['VICTORY_BAKE_UPLOAD'] = '1'
     Write-Host "BAKE_UPLOAD=1 (sync decoration bake uploads)."
 }
-if ($Fsr) {
+if ($Fsr -and $Fsr4K) { throw "Use -Fsr (quality) or -Fsr4K <quality|balanced|performance>, not both." }
+$fsrPreset = if ($Fsr4K) { $Fsr4K.ToLowerInvariant() } elseif ($Fsr) { 'quality' } else { $null }
+if ($fsrPreset) {
     if ($Vendor -ne 'amd') {
-        Write-Host "Warning: -Fsr is implemented on engine-amd; vendor is $Vendor."
+        Write-Host "Warning: FSR is implemented on engine-amd; vendor is $Vendor."
     }
-    $settings['VICTORY_FSR_4K'] = 'quality'
     if (-not $env:VICTORY_FIDELITYFX_DIR) {
-        Write-Host "Set VICTORY_FIDELITYFX_DIR to a folder with amd_fidelityfx_upscaler_dx12.dll (not shipped)."
+        throw "FSR requires VICTORY_FIDELITYFX_DIR (folder with amd_fidelityfx_upscaler_dx12.dll; not shipped)."
     }
+    $settings['VICTORY_FSR_4K'] = $fsrPreset
+    Write-Host "FSR 4K: $fsrPreset (opt-in; Safe defaults unchanged)."
 }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

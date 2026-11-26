@@ -5,8 +5,10 @@
 #   .\scripts\Play.ps1 -GameDir "..." -Unsafe             # aggressive
 #   .\scripts\Play.ps1 -GameDir "..." -SeriesS            # pareto FPS console profile
 #   .\scripts\Play.ps1 -GameDir "..." -Vendor amd -Port
+#   .\scripts\Play.ps1 -GameDir "..." -Vendor amd -Fsr4K quality
 #
 # Defaults (product-correct): Safe ON, Residency ON, Console Series X, Vendor auto.
+# FSR stays opt-in and needs VICTORY_FIDELITYFX_DIR (DLL not shipped).
 # Implementation presets live in play-best.ps1; this file owns the product contract.
 
 param(
@@ -21,6 +23,7 @@ param(
     [switch]$RayTracing,
     [switch]$Bake,
     [switch]$Fsr,
+    [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [switch]$SeriesS,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
@@ -58,7 +61,9 @@ if (-not $NoResidency) { $playArgs['Residency'] = $true }
 if ($Port) { $playArgs['Port'] = $true }
 if ($RayTracing) { $playArgs['RayTracing'] = $true }
 if ($Bake) { $playArgs['Bake'] = $true }
+if ($Fsr -and $Fsr4K) { throw "Use -Fsr (quality) or -Fsr4K <quality|balanced|performance>, not both." }
 if ($Fsr) { $playArgs['Fsr'] = $true }
+if ($Fsr4K) { $playArgs['Fsr4K'] = $Fsr4K }
 if ($SeriesS) { $playArgs['SeriesS'] = $true }
 
 & (Join-Path $PSScriptRoot 'play-best.ps1') @playArgs
