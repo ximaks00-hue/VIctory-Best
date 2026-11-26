@@ -1,27 +1,16 @@
-﻿# VIctory-Best launcher: vendor presets over the dual engines.
+﻿# VIctory-Best backend presets. Prefer product entry: .\scripts\Play.ps1 -GameDir ...
 #
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd -Port   # enable PORT_* (opt-in)
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia          # Safe defaults (ASYNC_SUBMIT=0)
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Unsafe  # aggressive mid-risk (UAF until pin rewrite)
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd -RayTracing
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Residency  # cool_fox pareto-ish
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Bake       # sync decoration bake uploads
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd -Fsr  # needs VICTORY_FIDELITYFX_DIR
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor auto
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Unsafe
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Residency -SeriesS
 #
-# Engines (sibling checkouts inside this repo):
-#   engine/     = fxceless/victory-fork   (NVIDIA-measured path)
-#   engine-amd/ = avatarmanz/VIctory-7900XTX (AMD PORT / thin path)
-#
-# Build first:
-#   .\scripts\build-best.ps1 -Vendor nvidia
-#   .\scripts\build-best.ps1 -Vendor amd
+# Build: .\scripts\build-best.ps1 -Vendor both -Build diag
+# Model: docs/ARCHITECTURE.md
 
 param(
     [Parameter(Mandatory)][string]$Exe,
     [ValidateSet('nvidia', 'amd', 'auto')][string]$Vendor = 'auto',
-    # Default Safe: ASYNC_SUBMIT UAF until pin rewrite. -Unsafe restores aggressive.
+    # Default Safe when invoked alone: ASYNC_SUBMIT off. -Unsafe restores aggressive.
     [switch]$Safe,
     [switch]$Unsafe,
     [switch]$RayTracing,
@@ -29,6 +18,7 @@ param(
     [switch]$Residency,
     [switch]$Bake,
     [switch]$Fsr,
+    [switch]$SeriesS,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
 )
@@ -82,6 +72,14 @@ if (-not $victory) {
     exit 1
 }
 if (-not (Test-Path $Exe)) { Write-Host "No $Exe"; exit 1 }
+
+# Prefer canonical GameDir (exe's folder) when caller did not set it.
+if (-not $env:VICTORY_GAME_DIR) {
+    $env:VICTORY_GAME_DIR = Split-Path -Parent (Resolve-Path $Exe).Path
+}
+if (-not $env:VICTORY_CACHE_DIR) {
+    $env:VICTORY_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'VIctory\cache-best'
+}
 
 # Shared baseline from victory-fork measurements (safe to set; unknown vars ignored by older trees).
 $settings = [ordered]@{
@@ -242,9 +240,12 @@ Write-Host "Switches:"
 $settings.GetEnumerator() | Sort-Object Name | ForEach-Object { Write-Host ("  {0}={1}" -f $_.Key, $_.Value) }
 
 $Exe = (Resolve-Path $Exe).Path
+$console = if ($SeriesS) { 'series-s' } else { 'series-x' }
+Write-Host "Console: $console"
+Write-Host "GameDir: $env:VICTORY_GAME_DIR"
 Push-Location $engine
 try {
-    & $victory run $Exe --execute
+    & $victory run $Exe --console $console --execute
     exit $LASTEXITCODE
 } finally {
     Pop-Location

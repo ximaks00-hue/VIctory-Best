@@ -53,11 +53,22 @@ Legend: ● present (default-on) · ◐ opt-in env · ○ absent · — N/A
 | AMD indirect budget tests | — | ● | `b10d721` test harness aligned |
 | xcl UMA | ○ | ○ | GPL-2 |
 
-## Launcher (`play-best.ps1`)
+## Product entry (`Play.ps1`)
 
 | Flag | Effect |
 |---|---|
-| `-Safe` (default) | `ASYNC_SUBMIT=0`, `WATCH_RESERVATION=0`, `QUEUE2=0`, `FILL_WAIT=1` (NVIDIA); AMD also clears thin/hoist/stretch. On unless `-Unsafe` |
+| `-GameDir` | Required. Canonical dump folder (exe + payload) |
+| `-Exe` / `-LinkExe` | Optional external exe; LinkExe hardlinks/copies into GameDir |
+| _(defaults)_ | Safe + Residency + Series X + vendor auto |
+| `-Unsafe` | Aggressive mid-risk |
+| `-SeriesS` | `--console series-s` |
+| `-NoResidency` | Drop residency preset |
+
+## Backend presets (`play-best.ps1`)
+
+| Flag | Effect |
+|---|---|
+| `-Safe` (default when alone) | `ASYNC_SUBMIT=0`, `WATCH_RESERVATION=0`, `QUEUE2=0`, `FILL_WAIT=1` (NVIDIA); AMD also clears thin/hoist/stretch. On unless `-Unsafe` |
 | `-Unsafe` | Restores aggressive mid-risk (ASYNC_SUBMIT on) until pin rewrite |
 | `-Port` | AMD `PORT_*` (opt-in; Claims/GUARD_HOT incomplete) |
 | `-Residency` | both: `RESIDENCY`, `BAKE_UPLOAD`, `REBAR` 2048, `LEVELS_ON_DEMAND`, `AMBIENT_AIR`; AMD also `TABLE_STRIDES`; NVIDIA `cache-pareto`. Critical commit halves/off REBAR + 8 MiB prefetch |
