@@ -4,7 +4,7 @@
 
 | | `engine/` NVIDIA | `engine-amd/` AMD |
 |---|---|---|
-| HEAD | `dc2d10c` | `1a2f6a4` |
+| HEAD | `c06bd66` | `8ff3381` |
 | Binary | `C:\vt-eng\diag\victory.exe` | `C:\vt-amd\diag\victory.exe` |
 | Base lineage | victory-fork + VItoriaBr + kelvaroq + cool_fox | VIctory-7900XTX + Belobug + cool_fox AMD-safe |
 
@@ -71,7 +71,7 @@ Legend: ● present (default-on) · ◐ opt-in env · ○ absent · — N/A
 | `-Safe` (default when alone) | `ASYNC_SUBMIT=0`, `WATCH_RESERVATION=0`, `QUEUE2=0`, `FILL_WAIT=1` (NVIDIA); AMD also clears thin/hoist/stretch. On unless `-Unsafe` |
 | `-Unsafe` | Restores aggressive mid-risk (ASYNC_SUBMIT on) until pin rewrite |
 | `-Port` | AMD `PORT_*` (opt-in; Claims/GUARD_HOT incomplete) |
-| `-Residency` | both: `RESIDENCY`, `BAKE_UPLOAD`, `REBAR` 2048, `LEVELS_ON_DEMAND`, `AMBIENT_AIR`; AMD also `TABLE_STRIDES`; NVIDIA `cache-pareto`. Critical commit halves/off REBAR + 8 MiB prefetch |
+| `-Residency` | both: `RESIDENCY`, `BAKE_UPLOAD`, `REBAR` 2048, `LEVELS_ON_DEMAND`, `AMBIENT_AIR`; AMD also `TABLE_STRIDES`. Cache remains product `cache-best` (`VICTORY_CACHE_DIR`). Critical commit halves/off REBAR + 8 MiB prefetch |
 | `-Bake` | `VICTORY_BAKE_UPLOAD=1` (also set by `-Residency`) |
 | `-Fsr` | AMD FSR preset; needs `VICTORY_FIDELITYFX_DIR` (`3a56fe3`); sets `VICTORY_FSR_4K` for image patch (`3401c43`) |
 | `-RayTracing` | `BVH_BUILDER=1` (also opens RT gates). **Off by default** — device-removal dumps needed when chasing RAYS loss |

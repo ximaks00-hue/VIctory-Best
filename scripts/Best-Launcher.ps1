@@ -72,8 +72,14 @@ $findGame.Add_Click({
         $folder = Search-VictoryGameOnDrives
         if ($folder) {
             $gameDir.Text = $folder
-            $exe.Text = Join-Path $folder $Script:VictoryGameExeName
-            Say "Found: $folder"
+            $foundExe = Find-VictoryTitleExe $folder
+            if ($foundExe) {
+                $exe.Text = $foundExe
+                Say "Found: $folder"
+            } else {
+                $exe.Text = ''
+                Say "Found payload GameDir: $folder (browse to title exe; keep Link exe checked)"
+            }
             Update-GameFilePanel
         } else {
             [Windows.Forms.MessageBox]::Show(

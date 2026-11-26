@@ -47,12 +47,16 @@ function Build-Engine([string]$Rel, [string]$Profile) {
         } else {
             Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
         }
-        $profileFlag = if ($Profile -eq 'diag') { '--profile diag' } else { '--release' }
-        # diagnostics feature only for diag profile (release stays lean).
-        $features = if ($Profile -eq 'diag') { '--features diagnostics' } else { '' }
-        $cmd = "cargo build --locked $profileFlag -p victory $features --bins".Trim() -replace '\s+', ' '
-        Write-Host $cmd
-        Invoke-Expression $cmd
+        # Arg array avoids Invoke-Expression breakage when TargetDir / paths have spaces.
+        $cargoArgs = @('build', '--locked')
+        if ($Profile -eq 'diag') {
+            $cargoArgs += @('--profile', 'diag', '--features', 'diagnostics')
+        } else {
+            $cargoArgs += '--release'
+        }
+        $cargoArgs += @('-p', 'victory', '--bins')
+        Write-Host ("cargo " + ($cargoArgs -join ' '))
+        & cargo @cargoArgs
         if ($LASTEXITCODE -ne 0) { throw "cargo failed for $Rel ($LASTEXITCODE)" }
         $sub = if ($Profile -eq 'diag') { 'diag' } else { 'release' }
         $out = if ($td) { Join-Path $td "$sub\victory.exe" } else { Join-Path $dir "target\$sub\victory.exe" }
@@ -72,4 +76,4 @@ if ($Vendor -eq 'nvidia' -or $Vendor -eq 'both') { $targets += 'engine' }
 if ($Vendor -eq 'amd' -or $Vendor -eq 'both') { $targets += 'engine-amd' }
 
 foreach ($t in $targets) { Build-Engine $t $Build }
-Write-Host "`nDone. Launch with .\scripts\play-best.ps1 -Exe <game.exe> -Vendor <nvidia|amd|auto>"
+Write-Host "`nDone. Launch with .\scripts\Play.ps1 -GameDir <dump> [-Vendor auto]"

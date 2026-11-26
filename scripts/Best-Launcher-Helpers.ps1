@@ -148,9 +148,11 @@ function Test-VictoryMsvcLinker {
         $vswhere = Join-Path $pf86 'Microsoft Visual Studio\Installer\vswhere.exe'
         if (Test-Path -LiteralPath $vswhere) {
             try {
-                $lines = & $vswhere -all -products '*' -property installationPath 2>$null
+                # @() keeps a single vswhere path as one item; skip null/blank before Trim.
+                $lines = @(& $vswhere -all -products '*' -property installationPath 2>$null)
                 foreach ($line in $lines) {
-                    $t = $line.Trim()
+                    if ($null -eq $line) { continue }
+                    $t = ([string]$line).Trim()
                     if ($t) { [void]$roots.Add($t) }
                 }
             } catch {}

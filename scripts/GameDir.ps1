@@ -18,8 +18,13 @@ function Get-VictoryTitleExeName([string]$GameDir) {
     if (Test-Path -LiteralPath $cfg) {
         try {
             [xml]$xml = Get-Content -LiteralPath $cfg -Raw
-            $n = $xml.Game.ExecutableList.Executable.Name
-            if ($n) { return [string]$n }
+            # Multiple <Executable> nodes → .Name is an Object[]; [string]$arr joins with spaces
+            # and produces an invalid LinkExe destination (e.g. "a.exe b.exe").
+            foreach ($node in @($xml.Game.ExecutableList.Executable)) {
+                if (-not $node) { continue }
+                $n = [string]$node.Name
+                if (-not [string]::IsNullOrWhiteSpace($n)) { return $n.Trim() }
+            }
         } catch {}
     }
     return 'game_scarlett_master.exe'

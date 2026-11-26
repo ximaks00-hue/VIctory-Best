@@ -138,9 +138,7 @@ if ($Vendor -eq 'nvidia') {
         $settings['VICTORY_REBAR_COPIES_MB'] = '2048'
         # Sync decoration bake uploads (needs SHOW_AFTER); off unless -Bake/-Residency
         $settings['VICTORY_BAKE_UPLOAD'] = '1'
-        if (-not $env:VICTORY_CACHE_DIR) {
-            $settings['VICTORY_CACHE_DIR'] = (Join-Path $env:LOCALAPPDATA 'VIctory\cache-pareto')
-        }
+        # Cache stays VICTORY_CACHE_DIR (product default cache-best from Play / above).
         Write-Host "Residency preset: RESIDENCY + BAKE_UPLOAD + LEVELS_ON_DEMAND + AMBIENT_AIR + REBAR 2048 MB (halved/off under critical commit)."
     }
 } else {
