@@ -23,9 +23,9 @@
 
 | Tree | HEAD | Role |
 |---|---|---|
-| `engine/` | `c06bd66` | NVIDIA backend |
-| `engine-amd/` | `8ff3381` | AMD backend |
-| Best root | _(see git)_ | Product shell |
+| `engine/` | `5cc0883` | NVIDIA backend (ASYNC opt-in) |
+| `engine-amd/` | `7527055` | AMD backend (ASYNC opt-in) |
+| Best root | `7a1fd55`+ | Product shell (+ `acb9ad9` script fixes) |
 
 ## Product defaults (`Play.ps1`)
 
