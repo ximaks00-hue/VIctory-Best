@@ -113,7 +113,9 @@ fn early_budgets() -> (u64, u64) {
 /// The pixel shaders of the title's decoration bake (the title:
 /// `PS_BakeDecorations_*`), by the first 16 hex digits of their hash as the
 /// frame listings print it. They draw into a 256x256 corner of 2048x2048
-/// targets and name no texture in a table.
+/// targets and name no texture in a table. Names
+/// `PS_DecorationBlend_*` and `PS_BakeDecorations_*` are recognized as well
+/// ([`crate::pipeline`] `bakes`), so a hash this list misses still bakes.
 const BAKE_PIXEL_SHADERS: [&str; 4] =
     ["c0a7fe77b1862e10", "0d1575a396dfe513", "b7cfd8dda91ebb6b", "280967ad158cee0b"];
 
@@ -436,6 +438,81 @@ fn batch() -> bool {
         && !crate::drvwatch::tripped()
 }
 
+/// Whether indirect executions whose arguments or count lie in title memory
+/// the card reads in place are clamped alone, right before they run
+/// (`VICTORY_PORT_CONSTANTS_ORDER=1`; unset or `0`: off).
+///
+/// A window clamps records ahead of the execution that reads them. Where the
+/// card reads the title's memory in place, culling passes between the two
+/// have not written yet: the execution draws an earlier frame, or nothing.
+/// Vice-Tay `a252348` (GPL-3.0-or-later) leaves this on unless `=0`. Best
+/// leaves it off unless set. This tree has no indirect batch table, so an
+/// ordered execution never rejoins a window; `VICTORY_PORT_CONSTANTS_ORDER_ALONE`
+/// is still read, and `=0` does not reopen that ahead clamp.
+fn in_place_order() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PORT_CONSTANTS_ORDER").is_some_and(|v| v != "0"))
+}
+
+/// With [`in_place_order`]: such executions never share an ahead clamp
+/// (unset or `VICTORY_PORT_CONSTANTS_ORDER_ALONE=1`). `=0` is the donor's
+/// weaker batch, which this tree cannot open.
+fn in_place_alone() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PORT_CONSTANTS_ORDER_ALONE").is_none_or(|v| v != "0"))
+}
+
+/// Since the last line: indirect executions with arguments in place, those
+/// clamped alone for it, and the 1 MiB ranges they came from (diagnostics).
+static IN_PLACE_INDIRECT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static IN_PLACE_RANGES: std::sync::Mutex<std::collections::BTreeMap<u64, [u64; 3]>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// An indirect execution of `kind` with its arguments at `arguments` in place.
+fn in_place_indirect(arguments: u64, kind: u32) {
+    IN_PLACE_INDIRECT[0].fetch_add(1, Ordering::Relaxed);
+    IN_PLACE_INDIRECT[1].fetch_add(u64::from(in_place_order()), Ordering::Relaxed);
+    let slot = match kind {
+        2 => 1,
+        10 => 2,
+        _ => 0,
+    };
+    let mut ranges = IN_PLACE_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+    ranges.entry(arguments >> 20).or_default()[slot] += 1;
+}
+
+/// With the frame line: indirect executions with arguments in place per
+/// frame over `frames`, and the ranges most of them came from.
+pub(crate) fn in_place_indirect_line(frames: f64) {
+    let [all, alone] = [0, 1].map(|i| IN_PLACE_INDIRECT[i].swap(0, Ordering::Relaxed));
+    if all == 0 {
+        return;
+    }
+    let ranges = std::mem::take(&mut *IN_PLACE_RANGES.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut by: Vec<(u64, [u64; 3])> = ranges.into_iter().collect();
+    by.sort_by_key(|(_, n)| std::cmp::Reverse(n.iter().sum::<u64>()));
+    let top: Vec<String> = by
+        .iter()
+        .take(6)
+        .map(|(mb, n)| {
+            format!(
+                "{:#x}+1MiB: {:.0} draws {:.0} dispatches {:.0} mesh",
+                mb << 20,
+                n[0] as f64 / frames,
+                n[1] as f64 / frames,
+                n[2] as f64 / frames
+            )
+        })
+        .collect();
+    tracing::info!(
+        "renderer port 1: indirect executions with arguments or count in place per frame: {:.0}, of them {:.0} clamped after every shader write before them (VICTORY_PORT_CONSTANTS_ORDER); from {} ranges of 1 MiB, the busiest: {}",
+        all as f64 / frames,
+        alone as f64 / frames,
+        by.len(),
+        top.join("; ")
+    );
+}
+
 /// (Neptune) `VICTORY_INDIRECT_RAW=2`: every single record without a count
 /// buffer runs from the title's own arguments (unsafe; can hang the GPU).
 fn raw_all() -> bool {
@@ -711,9 +788,7 @@ pub(crate) struct State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for &(heap, id, first, n) in &self.dynamic {
-            crate::descriptor::release_dynamic(heap, id, first, n);
-        }
+        crate::descriptor::release_dynamic_many(&self.dynamic);
     }
 }
 
@@ -733,9 +808,8 @@ impl State {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("a list ran again after its descriptor tables were given back"));
         }
-        for (heap, id, first, n) in self.dynamic.drain(..) {
-            crate::descriptor::release_dynamic(heap, id, first, n);
-        }
+        crate::descriptor::release_dynamic_many(&self.dynamic);
+        self.dynamic.clear();
         self.fresh_tables.clear();
         self.root_srv_slots.clear();
         self.root_uav_slots.clear();
@@ -1064,6 +1138,13 @@ pub(crate) fn take_frame() -> Vec<String> {
 pub(crate) fn take_dropped() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     crate::monitor::log_count(&DROPPED, &LAST)
+}
+
+/// Draws recorded but not run, as the counter stands (the frame line may
+/// take it back to 0).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn dropped_now() -> u64 {
+    DROPPED.load(Ordering::Relaxed)
 }
 /// A root SRV's dynamic slot in a list, and the host copy it shows.
 type RootSlot = (u32, Option<std::sync::Arc<crate::shadow::Shadow>>);
@@ -2922,7 +3003,9 @@ impl State {
         if early_ms == 0 && bake_ms == 0 {
             return;
         }
-        let pixel_bake = p.stages.iter().any(|s| BAKE_PIXEL_SHADERS.contains(&s.shader.hash.as_str()));
+        let pixel_bake = p.stages.iter().any(|s| {
+            s.shader.bakes || BAKE_PIXEL_SHADERS.contains(&s.shader.hash.as_str())
+        });
         let bake = bake_ms > 0 && (pixel_bake || (bake_upload() && self.extra_bake_draw(p)));
         static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         // The milliseconds this frame's bake draws have taken so far: a
@@ -4064,6 +4147,10 @@ impl State {
             crate::pipeline::note_why("a walk of ray-tracing structures that are not built (VICTORY_BVH_HOLD=1)".to_owned());
             return;
         }
+        if crate::pipeline::skips_rt_skin(self.pipeline as This) {
+            once!("passes that only serve rays are left out (VICTORY_RT_MISS=1, builder off; VICTORY_RT_SKIN, VICTORY_RT_RESOLVE, VICTORY_ACTIVATE_RAYS, VICTORY_RT_TRACE =1 run them; VICTORY_SKIP_RT_SHADOW=1 leaves RT shadows out)");
+            return;
+        }
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -4116,10 +4203,13 @@ impl State {
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(gx, gy, gz) };
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
-        if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
+        let ambient_role = p.stages.first().and_then(|s| s.shader.ambient);
+        let mut stand_in_wrote_resolve = false;
+        if let Some(role) = ambient_role
             && crate::ambient::on()
             && self.ambient(list, p, role)
         {
+            stand_in_wrote_resolve = role == crate::ambient::Role::Resolve;
             // The stand-in replaced the compute root signature and pipeline,
             // and raise may have bound its own descriptor heap for the sky.
             // A heap id that cannot match forces the next bind to put the
@@ -4127,6 +4217,27 @@ impl State {
             self.host_pipeline = 0;
             self.host_roots[1] = 0;
             self.host_heaps = [usize::MAX; 2];
+        }
+        // Belobug depth floor. Off unless VICTORY_AMBIENT_DEPTH=1, and it
+        // does not replace a resolve the stand-in already wrote.
+        if gx != 0
+            && gy != 0
+            && gz != 0
+            && ambient_role == Some(crate::ambient::Role::Resolve)
+            && crate::ambient_depth::enabled()
+        {
+            if stand_in_wrote_resolve {
+                static LEFT: std::sync::Once = std::sync::Once::new();
+                LEFT.call_once(|| {
+                    tracing::info!(
+                        "depth-shaded ambient left the resolve to the stand-in (VICTORY_AMBIENT is on)"
+                    );
+                });
+            } else if self.depth_shaded_ambient(list, p) {
+                self.host_pipeline = 0;
+                self.host_roots[1] = 0;
+                self.host_heaps = [usize::MAX; 2];
+            }
         }
     }
 
@@ -4167,6 +4278,65 @@ impl State {
             depth_tex: Some(depth_tex),
             light_tex: Some(light_tex),
         })
+    }
+
+    /// Depth-shaded floor after the probe resolve (`crate::ambient_depth`).
+    /// Requires one single-sample depth view at [`crate::ambient::DEPTH`].
+    /// Missing or rejected views log `ambient skipped: missing depth view`.
+    fn depth_shaded_ambient(&self, list: &HostList, p: &HostPipeline) -> bool {
+        let Some(stage) = p.stages.first() else {
+            return false;
+        };
+        let view = |kind: ResourceType, (slot, offset): (u8, u32)| {
+            let u = stage.translated().used.iter().find(|u| {
+                u.kind == kind
+                    && u.root == RootType::Table
+                    && (u.slot, u.table_offset_dwords) == (slot, offset)
+            })?;
+            let Some(Root::Table(table)) = self.roots_ref(true).get(usize::from(u.slot)) else {
+                return None;
+            };
+            let heap = self.heap_of(*table)?;
+            let handle = table.checked_add(u64::from(u.table_offset_dwords) * 4)?;
+            if heap.samplers() || heap.handle(heap.index(handle)?) != Some(handle) {
+                return None;
+            }
+            crate::descriptor::view(handle)
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, DXGI_FORMAT_R32_UINT,
+        };
+        let light = match view(ResourceType::Uav, crate::ambient::LIGHT) {
+            Some(View::Unordered(r, 0, None)) => r,
+            Some(View::Unordered(r, 0, Some(d)))
+                if d[0] == DXGI_FORMAT_R32_UINT.0 as u32
+                    && d[1] == D3D12_UAV_DIMENSION_TEXTURE2D.0 as u32
+                    && d[2] == 0
+                    && d[3] == 0 =>
+            {
+                r
+            }
+            _ => 0,
+        };
+        if light == 0 {
+            once!("no ambient light: other tables");
+            return false;
+        }
+        let depth = match view(ResourceType::Srv, crate::ambient::DEPTH) {
+            Some(View::Shader(r, Some(d)))
+                if d[0] == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS.0 as u32
+                    && d[1] == D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32
+                    && d[4] == 0
+                    && d[6] == 0 =>
+            {
+                r as This
+            }
+            _ => {
+                once!("ambient skipped: missing depth view");
+                return false;
+            }
+        };
+        crate::ambient_depth::raise(list, light as This, depth)
     }
 
     /// The view a shader of the bound pipeline reads through a table, at
@@ -5291,6 +5461,9 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         }
+        if crate::pipeline::skips_rt_skin(self.pipeline as This) {
+            return false;
+        }
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             return false;
         }
@@ -5421,6 +5594,15 @@ impl State {
                 return true;
             }
         }
+        // In-place arguments (Vice-Tay `VICTORY_PORT_CONSTANTS_ORDER`, opt-in):
+        // the clamp below must not run ahead of the shader writes that fill them.
+        let in_place = args.in_place() || counter.as_ref().is_some_and(|(s, _)| s.in_place());
+        if in_place {
+            in_place_indirect(arguments, kind);
+        }
+        let ordered = in_place && in_place_order();
+        // No batch table in this tree: `_ALONE=0` does not reopen an ahead window.
+        let _ = ordered && in_place_alone();
         // (Neptune) `VICTORY_INDIRECT_RAW=2/3` and `VICTORY_CLAMP_AFTER_WRITER=1`:
         // run selected records from the title's own arguments (sanitized when needed).
         let split = kind == DISPATCH && max == 1 && count.is_none() && is_spread;
@@ -5524,8 +5706,10 @@ impl State {
         let offset = args.offset(arguments);
         // `VICTORY_CLAMP_BATCH`: same window machinery for in-place clamps
         // when `VICTORY_INDIRECT_WINDOW` is off (Neptune; after-writer paths
-        // that fall through to the clamp).
-        let windowed = (windows() || batch())
+        // that fall through to the clamp). Ordered in-place arguments skip
+        // it: a window clamps records before later shader writes.
+        let windowed = !ordered
+            && (windows() || batch())
             && kind != DISPATCH
             && max == 1
             && count.is_none()

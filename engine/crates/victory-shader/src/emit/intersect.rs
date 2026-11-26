@@ -161,10 +161,10 @@ impl<'a> Lower<'a> {
             inverse: [f[7], f[8], f[9]],
         };
         let c = self.cur;
-        if no_hit() {
+        if no_hit() || crate::emit::rt_miss() {
             // No structures: a box enters no child, anything else is
-            // missed ([`no_hit`]). Nothing is read, and nothing asked of
-            // the directory of title memory.
+            // missed ([`no_hit`], or `VICTORY_RT_MISS=1`). Nothing is read,
+            // and nothing asked of the directory of title memory.
             let _ = &ray;
             let (k4, k6) = (self.s.m.i32(4), self.s.m.i32(6));
             let pair = self.s.m.bin(c, Bin::And, pointer, k6);

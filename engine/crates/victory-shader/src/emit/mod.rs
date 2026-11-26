@@ -154,11 +154,91 @@ pub fn loop_limit() -> u32 {
 ///   whether a barrier is what stops the card: with it no run can stand in
 ///   a barrier.
 ///
+/// Named programs ([`sync_full`]) translate as mode `2` whatever this
+/// switch says: on a 32-lane card a fence without the wait drops the
+/// exposure histogram's prefix (`LuminanceFromHistogram`) and daylight
+/// stays white. `VICTORY_GROUP_SYNC_FULL` is part of the translation
+/// fingerprint (`victory-gpu`'s shader cache).
+///
 /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
 /// does).
 pub fn group_sync() -> u8 {
+    if SYNC_FULL.with(std::cell::Cell::get) {
+        return 2;
+    }
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| parse_group_sync(std::env::var("VICTORY_GROUP_SYNC").ok().as_deref()))
+}
+
+thread_local! {
+    /// The program being translated waits at every group barrier ([`sync_full`]).
+    static SYNC_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Default `VICTORY_GROUP_SYNC_FULL` substrings. From voidopcode/vilocity
+/// `e9b8699` `native/` (`VILOCITY_GROUP_SYNC_FULL`), GPL-3.0-or-later.
+/// `compat/` (GPL-2) was not copied.
+const GROUP_SYNC_FULL_DEFAULT: &str = "CS_Shadow,RasterClassification,Skinning,BatchCull,CS_HairTile,CS_SSS,Blendshape,StickyLips,EyeCap,LuminanceFromHistogram";
+
+/// `VICTORY_GROUP_SYNC_FULL=a,b` parsed: trimmed names, `none` and empties dropped.
+fn sync_full_name_list(set: &str) -> Vec<String> {
+    set.split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && *n != "none")
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `container`'s wrapped program name holds one of `names`.
+fn program_requests_sync_full(container: &[u8], names: &[String]) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    const END: &[u8] = b"_Wrapped";
+    let Some(at) = container.windows(END.len()).position(|w| w == END) else {
+        return false;
+    };
+    let before = &container[at.saturating_sub(100)..at];
+    let name = before
+        .rsplit(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+        .next()
+        .unwrap_or_default();
+    names
+        .iter()
+        .any(|n| name.windows(n.len()).any(|w| w == n.as_bytes()))
+}
+
+/// Whether this container's program waits at every group barrier.
+/// `VICTORY_GROUP_SYNC_FULL=a,b` (a name that holds one of these; `none`:
+/// no program). Default list: [`GROUP_SYNC_FULL_DEFAULT`].
+///
+/// The exposure histogram (`LuminanceFromHistogram`:
+/// `ComputeAverageDepthWeightedLuminanceFromHistogramCS`, 256 threads)
+/// has thread 0 sum bin counts into group-shared memory, then a barrier,
+/// then each bin read the count before it. Fenced only, bins 32 and up
+/// read zeros on a 32-lane card, `PS_CalculateExposure` holds the top
+/// exposure, and daylight is white (vilocity run of 2026-11-26).
+fn sync_full(container: &[u8]) -> bool {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let set = std::env::var("VICTORY_GROUP_SYNC_FULL")
+            .unwrap_or_else(|_| GROUP_SYNC_FULL_DEFAULT.to_owned());
+        sync_full_name_list(&set)
+    });
+    program_requests_sync_full(container, names)
+}
+
+/// Runs `f` with [`sync_full`] applied to `container`.
+fn with_sync_full<T>(container: &[u8], f: impl FnOnce() -> T) -> T {
+    let was = SYNC_FULL.replace(sync_full(container));
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SYNC_FULL.set(self.0);
+        }
+    }
+    let _restore = Restore(was);
+    f()
 }
 
 fn parse_group_sync(value: Option<&str>) -> u8 {
@@ -168,6 +248,29 @@ fn parse_group_sync(value: Option<&str>) -> u8 {
         Some("2") => 2,
         _ => 3,
     }
+}
+
+/// Whether the ray-tracing node test answers "nothing hit" for every node
+/// (`VICTORY_RT_MISS=1`; off by default): a box node's four children are
+/// none and a triangle node is a miss, so every traversal ends at its root.
+///
+/// For runs without the structure builder, or while its structures are
+/// wrong: the title's local-light shadow rays then hit nothing (lit, as
+/// with no occluder, in place of black or speckled faces), its reflection
+/// and probe rays reach the sky, and the trace programs cost next to
+/// nothing on the card. The sun's near shadows are the title's cascades
+/// and stay. Not a way to run once the structures are right: no lamp casts
+/// a shadow.
+///
+/// Distinct from `VICTORY_BVH_NO_HIT`, which also stays off when
+/// `VICTORY_BVH_BUILDER=1`. This switch is the translation itself.
+/// Part of the translation: the shader cache keys on it (`victory-gpu`'s
+/// does, through `VICTORY_SHADER_SWITCHES`).
+///
+/// From edsuuu/VI-BR-PORT `a31b9b1` (GPL-3.0-or-later).
+pub fn rt_miss() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RT_MISS").is_some_and(|v| v == "1"))
 }
 
 /// The clean-up passes that run over a translated program before it is
@@ -339,12 +442,12 @@ pub struct UserData {
 /// already translated came out changed (an extra evaluation in each), for
 /// the sake of 9 that did not translate.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
-    match translate_plain(container) {
+    with_sync_full(container, || match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container))
         }
         other => other,
-    }
+    })
 }
 
 fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
@@ -707,20 +810,19 @@ fn emit_program(
         e.interp = 1;
     }
     // A mesh group's id arrives multiplied by max(threads, vertices,
-    // primitives) (the code divides by that); the thread count is in PSV0
-    // from runtime info version 2 on.
+    // primitives) (the code divides by that). The HLSL thread count is
+    // X * Y * Z of PSV0's runtime info from version 2 on (flamingo `a6163f2`):
+    // only X was read, so a group of 8 x 8 threads with 32 vertices and
+    // primitives took 32 for 64.
     // shortcut: older containers fall back to the group's lane count, right
     // when the HLSL group fills its waves (the title's do).
     let mesh_stride = match &native.io {
-        crate::native::StageIo::Ms(ms) => {
-            let psv = c.part(FourCC::PSV0).map(|p| p.data);
-            let threads = psv
-                .filter(|d| crate::dxbc::u32_at(d, 0).is_ok_and(|n| n >= 48))
-                .and_then(|d| crate::dxbc::u32_at(d, 4 + 36).ok());
-            threads.map_or(ms.threads, |t| {
-                t.max(ms.max_vertices).max(ms.max_primitives)
-            })
-        }
+        crate::native::StageIo::Ms(ms) => mesh_stride(
+            c.part(FourCC::PSV0).map(|p| p.data),
+            ms.threads,
+            ms.max_vertices,
+            ms.max_primitives,
+        ),
         _ => 0,
     };
     let parts = |st, res| lower::Parts {
@@ -770,6 +872,24 @@ fn emit_program(
         half_views: l.half_views,
     };
     Ok((shader, wave_size))
+}
+
+/// A mesh group's id arrives multiplied by max(threads, vertices, primitives) (the code divides
+/// by that). The HLSL thread count is X * Y * Z of PSV0's runtime info from version 2 on: only X
+/// was read, so a group of 8 x 8 threads with 32 vertices and primitives took 32 for 64; and
+/// without the runtime info the outputs were left out of the maximum (flamingo `a6163f2`, after
+/// upstream VIctory #3304).
+/// shortcut: older containers fall back to the group's lane count, right when the HLSL group
+/// fills its waves (the title's do).
+fn mesh_stride(psv: Option<&[u8]>, lanes: u32, max_vertices: u32, max_primitives: u32) -> u32 {
+    let threads = psv
+        .filter(|d| crate::dxbc::u32_at(d, 0).is_ok_and(|n| n >= 48))
+        .and_then(|d| {
+            let [x, y, z] = [36, 40, 44].map(|at| crate::dxbc::u32_at(d, 4 + at).ok());
+            x?.checked_mul(y?)?.checked_mul(z?).filter(|&n| n > 0)
+        })
+        .unwrap_or(lanes);
+    threads.max(max_vertices).max(max_primitives)
 }
 
 /// The rows of an `ISG1`/`OSG1` part.
@@ -878,6 +998,45 @@ mod tests {
         for (value, mode) in [("0", 0), (" 1 ", 1), ("2", 2)] {
             assert_eq!(super::parse_group_sync(Some(value)), mode);
         }
+    }
+
+    /// Exposure histogram and the rest of vilocity's default full-sync list.
+    #[test]
+    fn sync_full_names_cover_the_exposure_histogram() {
+        let names = super::sync_full_name_list(super::GROUP_SYNC_FULL_DEFAULT);
+        let hit = |bytes: &[u8]| super::program_requests_sync_full(bytes, &names);
+        assert!(hit(
+            b"x ComputeAverageDepthWeightedLuminanceFromHistogramCS_b3fd0161_Wrapped"
+        ));
+        assert!(hit(b"\0\0CS_ShadowRenderTiledMiscCB_9945271c_Wrapped\0"));
+        assert!(hit(
+            b"x CS_CalcRasterClassificationListCounts_71bbdf9d_Wrapped"
+        ));
+        assert!(hit(b"x CS_PedStandardSkinning_3_0a1b2c3d_Wrapped"));
+        assert!(hit(
+            b"x CS_BatchCullPreSkinnedMeshlets_Prev_b589f3cd_Wrapped"
+        ));
+        assert!(hit(b"x CS_HairTileClassify_0a1b2c3d_Wrapped"));
+        assert!(hit(b"x CS_SSSTileClassification_0a1b2c3d_Wrapped"));
+        assert!(hit(
+            b"x CS_ReconstructBlendshapeNormals_0a1b2c3d_Wrapped"
+        ));
+        assert!(hit(b"x CS_StickyLips_0a1b2c3d_Wrapped"));
+        assert!(hit(b"x CS_EyeCap_0a1b2c3d_Wrapped"));
+        assert!(!hit(
+            b"x CS_GenerateShadowMasks_Checkerboard_NoHair_5e982407_Wrapped"
+        ));
+        assert!(!hit(b"\0CS_FinalGather_0_1_1_0_a1d0fa7d_Wrapped\0"));
+        assert!(!hit(b"no name here"));
+        assert!(super::sync_full_name_list("none").is_empty());
+        assert!(super::sync_full_name_list("none,,").is_empty());
+    }
+
+    #[test]
+    fn sync_full_forces_group_sync_mode_two() {
+        let was = super::SYNC_FULL.replace(true);
+        assert_eq!(super::group_sync(), 2);
+        super::SYNC_FULL.set(was);
     }
 
     #[test]
@@ -2015,5 +2174,33 @@ mod barycentric_tests {
         let [e0, e1] = exp_mrt0(4);
         let words = [0xC812_0000, e0, e1, S_ENDPGM];
         assert!(pixel(&words, PERSP_CENTER).is_err());
+    }
+}
+
+#[cfg(test)]
+mod mesh_stride_tests {
+    use super::mesh_stride;
+
+    /// The runtime info of a PSV0 part, version 2, with the group's three thread counts.
+    fn psv(x: u32, y: u32, z: u32) -> Vec<u8> {
+        let mut d = vec![0u8; 4 + 48];
+        d[..4].copy_from_slice(&48u32.to_le_bytes());
+        for (at, v) in [(40, x), (44, y), (48, z)] {
+            d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        d
+    }
+
+    #[test]
+    fn mesh_stride_takes_every_thread_dimension_and_the_outputs() {
+        // 8 x 8 threads, 32 vertices and primitives: 64, not 32
+        assert_eq!(mesh_stride(Some(&psv(8, 8, 1)), 64, 32, 32), 64);
+        assert_eq!(mesh_stride(Some(&psv(4, 4, 4)), 64, 16, 16), 64);
+        // one dimension, outputs larger
+        assert_eq!(mesh_stride(Some(&psv(128, 1, 1)), 128, 64, 126), 128);
+        assert_eq!(mesh_stride(Some(&psv(32, 1, 1)), 32, 64, 126), 126);
+        // no runtime info (or zeroed counts): the lane count, still against the outputs
+        assert_eq!(mesh_stride(None, 32, 64, 126), 126);
+        assert_eq!(mesh_stride(Some(&psv(0, 0, 0)), 32, 16, 16), 32);
     }
 }

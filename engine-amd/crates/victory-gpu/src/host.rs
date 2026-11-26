@@ -2311,6 +2311,19 @@ fn rehash_runs() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_REHASH_RUNS").is_some_and(|v| v == "1"))
 }
 
+/// Whether the compares of ranges of one copy in the card's memory whose
+/// pieces and result places follow each other go in one pass
+/// (`VICTORY_CARD_COMPARE_JOIN=0`: a pass each). On unless set to `0`.
+///
+/// The compare after the lists ran a pass per declared range: some 390 a
+/// frame walking in the prison, one dispatch each. Ranges of one copy, in
+/// one mode, whose pieces and result places follow each other hash and flag
+/// the same pieces at the same places either way.
+fn compare_join() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_COMPARE_JOIN").is_none_or(|v| v != "0"))
+}
+
 /// Since the last frame-rate line, of our own passes over copies in the
 /// card's memory: hash passes after ranges were sent up, the pieces they
 /// hashed, and compare passes after the lists.
@@ -4172,9 +4185,14 @@ pub(crate) fn walls_trace() -> bool {
 fn read_backs(list: &HostList) {
     // Textures shaders wrote that the title reads on the CPU
     // ([`crate::texback`]).
-    for back in &list.deferred().texture_backs {
-        crate::texback::land(back);
-    }
+    let deferred = list.deferred();
+    let texture_backs: Vec<&crate::texback::Back> = deferred.texture_backs.iter().collect();
+    crate::texback::land_many(&texture_backs);
+    drop(deferred);
+    read_backs_buffers(list);
+}
+
+fn read_backs_buffers(list: &HostList) {
     for (buffer, at, [row, rows, pitch]) in &list.deferred().backs {
         let mut data = std::ptr::null_mut();
         // SAFETY: a read-back buffer of ours, written by the list that has
@@ -4213,7 +4231,7 @@ fn hand_back(back: &[Declared], owners: Option<&crate::writeback::Owners>) {
         // threads), then the merges, in order, as below.
         let mut work: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
         for (shadow, declared) in back {
-            if shadow.carded() {
+            if shadow.carded() || shadow.in_place() {
                 continue;
             }
             let mut sorted = declared.clone();
@@ -4837,17 +4855,44 @@ impl Host {
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
+                    // Ranges of one copy whose pieces and result places follow each other,
+                    // in one mode, go in one pass (`VICTORY_CARD_COMPARE_JOIN=0`: a pass each).
+                    let join = compare_join();
+                    let mut pending: Option<(u64, u64, u32, crate::shadow::CardSpan, u32, u32)> = None;
+                    let flush = |p: Option<(u64, u64, u32, crate::shadow::CardSpan, u32, u32)>| {
+                        if let Some((buffer, before, size, span, at, mode)) = p {
+                            list.SetComputeRootShaderResourceView(1, buffer);
+                            list.SetComputeRootUnorderedAccessView(2, before);
+                            card_pass(list, &span, size, at, mode);
+                            CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
+                        }
+                    };
                     for r in plan.ranges.iter().filter(|r| r.compared) {
                         let (Some((_, Some(before), _)), size) = (r.shadow.card_sides(), r.shadow.card_hash_size()) else {
                             continue;
                         };
-                        list.SetComputeRootShaderResourceView(1, r.shadow.buffer.GetGPUVirtualAddress());
-                        list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
+                        let (buffer, before_at) = (r.shadow.buffer.GetGPUVirtualAddress(), before.GetGPUVirtualAddress());
                         // (What is only looked at keeps its hashes: what
                         // changed there is the next declared range's to land.)
-                        card_pass(list, &r.span, size as u32, r.at, if flown && !r.picked { 2 } else { 1 });
-                        CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
+                        let mode = if flown && !r.picked { 2 } else { 1 };
+                        if join
+                            && let Some((b, h, s, span, at, m)) = pending.as_mut()
+                            && *b == buffer
+                            && *h == before_at
+                            && *s == size as u32
+                            && *m == mode
+                            && span.skew == r.span.skew
+                            && span.first + span.pieces == r.span.first
+                            && *at + span.pieces == r.at
+                        {
+                            span.pieces += r.span.pieces;
+                            span.to = r.span.to;
+                            continue;
+                        }
+                        flush(pending.take());
+                        pending = Some((buffer, before_at, size as u32, r.span, r.at, mode));
                     }
+                    flush(pending.take());
                     list.Close()?;
                     list.cast()
                 })()
@@ -5242,7 +5287,7 @@ impl Host {
                 // (Each byte once: the ranges are joined.)
                 let mut back: Vec<Declared> = Vec::new();
                 for flight in &flights {
-                    for (shadow, ranges) in flight.back.iter().filter(|(shadow, _)| !shadow.carded()) {
+                    for (shadow, ranges) in flight.back.iter().filter(|(shadow, _)| !shadow.carded() && !shadow.in_place()) {
                         match back.iter_mut().find(|(s, _)| std::sync::Arc::ptr_eq(s, shadow)) {
                             Some((_, all)) => all.extend_from_slice(ranges),
                             None => back.push((shadow.clone(), ranges.clone())),
@@ -5283,8 +5328,14 @@ impl Host {
             telling = match item {
                 Late::Run(mut flight) => {
                     last = flight.number;
+                    {
+                        let guards: Vec<_> = flight.lists.iter().map(|l| l.host().deferred()).collect();
+                        let texture_backs: Vec<&crate::texback::Back> =
+                            flight.order.iter().flat_map(|&i| guards[i].texture_backs.iter()).collect();
+                        crate::texback::land_many(&texture_backs);
+                    }
                     for &i in &flight.order {
-                        read_backs(flight.lists[i].host());
+                        read_backs_buffers(flight.lists[i].host());
                     }
                     if let Some(card) = flight.card {
                         self.card_done(card);
@@ -5876,8 +5927,14 @@ impl Host {
                 match item {
                     Late::Run(mut flight) => {
                         last = flight.number;
+                        {
+                            let guards: Vec<_> = flight.lists.iter().map(|l| l.host().deferred()).collect();
+                            let texture_backs: Vec<&crate::texback::Back> =
+                                flight.order.iter().flat_map(|&i| guards[i].texture_backs.iter()).collect();
+                            crate::texback::land_many(&texture_backs);
+                        }
                         for &i in &flight.order {
-                            read_backs(flight.lists[i].host());
+                            read_backs_buffers(flight.lists[i].host());
                         }
                         if let Some(card) = flight.card {
                             self.card_done(card);
@@ -9829,6 +9886,7 @@ impl Meter {
         crate::copystat::presented();
         crate::watch::presented();
         self.frames += 1;
+        crate::osd::frame(hwnd);
         #[cfg(feature = "diagnostics")]
         {
             self.copy_stats_frames += 1;
@@ -9867,6 +9925,24 @@ impl Meter {
                 COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
             });
             let dropped = crate::draw::take_dropped() as f64 / frames;
+            {
+                let (cached, translated) = crate::shader_cache::counts();
+                let (made, unmade, failed) = crate::pipeline::overlay_counts();
+                crate::osd::second(crate::osd::Second {
+                    fps,
+                    ms,
+                    draws,
+                    cpu,
+                    gpu,
+                    back: back_ms,
+                    shaders: [cached, translated, failed],
+                    pipelines: [made, crate::pipeline::making(), unmade],
+                    dropped,
+                    copies: [copy_ms, copy_mb],
+                    textures: [texture_ms, texture_mb],
+                    back_mb,
+                });
+            }
             let indirect = crate::list::take_indirect() as f64 / frames;
             let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
             let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;

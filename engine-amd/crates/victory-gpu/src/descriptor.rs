@@ -830,6 +830,7 @@ static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomi
 #[cfg(windows)]
 pub(crate) fn sync_line(frames: f64) {
     crate::port_descriptors::line(frames);
+    crate::draw::in_place_indirect_line(frames);
     let [twins, moved, lost] = [0, 1, 2].map(|i| host::TWINS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
     if twins > 0 {
         tracing::info!(
@@ -956,6 +957,7 @@ pub(crate) fn with_heap<T>(heap: usize, f: impl FnOnce(&Heap) -> T) -> Option<T>
 /// outlive the title heap it recorded slots from: a heap made later at the
 /// same address before the list is reset.
 #[cfg(windows)]
+#[allow(dead_code)] // one-range entry; lists give slots back through `release_dynamic_many`
 pub(crate) fn release_dynamic(heap: usize, id: u64, first: u32, n: u32) {
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
     if heaps.iter().any(|&(_, _, h)| h == heap)
@@ -963,6 +965,36 @@ pub(crate) fn release_dynamic(heap: usize, id: u64, first: u32, n: u32) {
         && let Some(Some(host)) = unsafe { &*(heap as *const Heap) }.host.get()
     {
         host.release(id, first, n);
+    }
+}
+
+/// Gives back a list's dynamic slots in batches by heap and identity, taking
+/// `SHADER_HEAPS` and each host heap's dynamic lock once per contiguous run
+/// of the same heap and [`host::HostHeap::id`].
+///
+/// From XaviFortes/VIctory-RDNA `13e1f5e` (GPL-3.0-or-later). Best keeps the
+/// heap identity on each run so a stale release cannot free a later heap.
+#[cfg(windows)]
+pub(crate) fn release_dynamic_many(entries: &[(usize, u64, u32, u32)]) {
+    if entries.is_empty() {
+        return;
+    }
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut batch: Vec<(u32, u32)> = Vec::new();
+    let mut i = 0;
+    while i < entries.len() {
+        let (heap, id) = (entries[i].0, entries[i].1);
+        batch.clear();
+        while i < entries.len() && entries[i].0 == heap && entries[i].1 == id {
+            batch.push((entries[i].2, entries[i].3));
+            i += 1;
+        }
+        if heaps.iter().any(|&(_, _, h)| h == heap)
+            // SAFETY: registered heaps are live (removed when dropped).
+            && let Some(Some(host)) = unsafe { &*(heap as *const Heap) }.host.get()
+        {
+            host.release_many(id, &batch);
+        }
     }
 }
 

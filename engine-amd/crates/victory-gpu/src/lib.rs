@@ -18,6 +18,8 @@
 #[cfg(windows)]
 mod ambient;
 #[cfg(windows)]
+mod ambient_depth;
+#[cfg(windows)]
 mod lightprobe;
 #[cfg(windows)]
 mod texlate;
@@ -49,6 +51,8 @@ pub mod frame;
 mod book;
 #[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod osd;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]

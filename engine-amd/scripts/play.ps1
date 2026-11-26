@@ -3,12 +3,18 @@
 # -Safe         without the newer, faster ways (the first thing to try when something is wrong)
 # -RayTracing   the title's own ray-traced indirect light: lit interiors, about a third slower
 # -Build        target\diag (the default, the build all measurements are of) or target\release
+# -Panel        diagnostics overlay (VICTORY_PANEL=1; F3 toggles). Off by default, including -Safe.
+# -NoPanel      force the overlay off (also after -More)
+# -Osd          richer GDI overlay (VICTORY_OSD=1, compact). Off by default, including -Safe. F9 cycles.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [Parameter(Mandatory)][string]$Exe,
     [switch]$Safe,
     [switch]$RayTracing,
+    [switch]$Panel,
+    [switch]$NoPanel,
+    [switch]$Osd,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
 )
@@ -28,7 +34,10 @@ if ($Safe) {
     $settings.VICTORY_THIN = '1'; $settings.VICTORY_JOIN_PARTS = '8'; $settings.VICTORY_UPLOAD_AHEAD = '1'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
+if ($Panel) { $settings.VICTORY_PANEL = '1' }
+if ($Osd) { $settings.VICTORY_OSD = '1' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
+if ($NoPanel) { $settings.VICTORY_PANEL = '0' }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
 if (-not (Test-Path $victory)) { Write-Host "No $victory. Build it first (README.md)."; exit 1 }

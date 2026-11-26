@@ -39,8 +39,18 @@ HEADs at triage start: `77d8bd6` / `5983166`. Status after this wave below.
 | kelvaroq UMA/remap 0062–0063 | **Deferred** — donor still thesis/README; correct |
 | kelvaroq 0064 AMD mirror | **Not mirrored** — NVIDIA only |
 | Percy/Scarlett/klbf tails | **Partial** — `_scarlett_klbf_percy_tails.md` (PAGE_LIST in Best; water/FG/FSPX out) |
+| VI-BR RT miss + face bake | **Landed** both — opt-in `VICTORY_RT_MISS` / `RT_SKIN` / `SKIP_RT_SHADOW`; bake names always (`_vi_br_rt_miss_bake_port.md`) |
+| VI-BR card compare join | **Landed** both — `VICTORY_CARD_COMPARE_JOIN` default on; `=0` one pass each (`_vi_br_card_compare_join_port.md`). Awake / keys / icon / SHOW_AFTER / dirty-list compact still out |
 | LOOKUP_CACHE vs QUICK_FIND | **Docs** — different names by design; AMD uses QUICK_FIND |
 | Scripts both+TargetDir / silent release | **Fixed** build-best throws; play-best refuses silent diag→release |
+| Vice-Tay ambient band / constants order | **Landed** opt-in both engines (`_vice_tay_ambient_order_port.md`). DualSense HID + NVIDIA panel landed (`_vice_tay_dualsense_panel_port.md`). 4070 profile and RTV mismatch logs deferred |
+| Depth-shaded ambient resolve | **Landed** opt-in both engines, `VICTORY_AMBIENT_DEPTH=1` default off (`_depth_shaded_ambient_port.md`). Belobug `0603123`..`cd9f78c` via VItoriaBr `d0af132` and CBL `0d6022c`. Sky-dome tint and CBL upload scheduler deferred |
+| RDNA `PORT_BUFFERS` line | **Landed AMD opt-in** — `VICTORY_PORT_BUFFERS=1` off in Safe/`-Port`; GDDR6 keep + in-place `place_copy`/`card_steps` (`_victory_rdna_port_buffers_port.md`). NVIDIA still deferred |
+| RDNA DynamicBits + `land_many` | **Landed both** — packed dynamic free-list and parallel texture readback (`_victory_rdna_dynamicbits_land_many_port.md`). No Safe flip. BufferSweep span cache, null templates, preset defaults deferred |
+| Vertex `console_ops` + `WATCH_APART` | **Landed** — `#UD` fallback both loaders; NVIDIA `VICTORY_WATCH_APART=1` default off; AMD already `Asking` (`_vertex_console_ops_watch_apart_port.md`). Launcher not ported. `console_insn` not replaced |
+| vilocity histogram barrier + D16 bits | **Landed both** — `VICTORY_GROUP_SYNC_FULL` (default includes `LuminanceFromHistogram`) and `VICTORY_D16_BITS` default on (`_vilocity_histogram_d16_port.md`). `HALF_VIEWS` already on NVIDIA; AMD half-view path not added. `compat/` GPL-2 not copied |
+| flamingo mesh stride + LDS + OSD | **Landed both** — stride X×Y×Z and LDS atomics as reads, always on; `VICTORY_OSD` opt-in (`_flamingo_skinning_osd_port.md`). Card-wide buffer copies (runs 237–238) not ported. Discord skipped |
+| VIctory-NVIDIA mouse device | **Landed both** — GameInput kind `0x20`, on unless `VICTORY_GAMEPAD_MOUSE=0` (`_victory_nvidia_mouse_port.md`). DualSense kept. `WINDOWS_BAR_MB` already present; play-nvidia BAR auto deferred |
 
 ## Already false / stale in report
 

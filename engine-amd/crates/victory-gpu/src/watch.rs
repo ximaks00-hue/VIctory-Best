@@ -499,6 +499,22 @@ impl Drop for Asking {
     }
 }
 
+/// Vertex `VICTORY_WATCH_APART=1`: askings about different pages run side by
+/// side, and overlapping ones wait. AMD already does that in [`Asking`]
+/// (the journal is not held across `GetWriteWatch`). The knob is not a
+/// second claim table: that would race [`Claims`] and the range Mapping.
+/// Leaving it unset changes nothing. Setting it logs once.
+fn note_watch_apart() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("VICTORY_WATCH_APART").is_some_and(|v| v == "1") {
+            tracing::info!(
+                "VICTORY_WATCH_APART=1: different pages are already asked side by side (ASKING); PORT_GUARD Claims and range Mapping are unchanged"
+            );
+        }
+    });
+}
+
 thread_local! {
     /// Room for the kernel's answer.
     static FOUND: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1327,6 +1343,7 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
 /// kernel just reported. `None` if the memory is not write-watched (nor,
 /// with `guarded`, view memory, which is then guarded).
 pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Vec<(usize, u64)>)> {
+    note_watch_apart();
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let of = |j: &Journal| -> Vec<(usize, u64)> { j.notes.range(first, last) };
     // Asked ahead with the submission's other ranges: the journal has it.

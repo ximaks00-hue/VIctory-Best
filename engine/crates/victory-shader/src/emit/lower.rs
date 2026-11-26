@@ -915,10 +915,41 @@ fn lds_meetings(p: &crate::ir::Program, st: &Structured, all: &[bool]) -> Option
                 reads[r] = true;
             } else {
                 writes[r] = true;
+                // An atomic reads the word it changes (avatarmanz/VIctory-7900XTX #204,
+                // flamingo `89e5d6c`): a minimum and an add in one region, split in two
+                // host waves, could run the other half's minimum after this half's add.
+                // A plain `ds_write_b*` / `ds_write2*` does not read the word back.
+                reads[r] |= !(name.starts_with("ds_write_b") || name.starts_with("ds_write2"));
             }
         }
     }
-    if (0..n).any(|r| reads[r] && writes[r]) {
+    for r in (0..n).filter(|&r| reads[r] && writes[r]).collect::<Vec<_>>() {
+        let blocks: Vec<usize> = (0..n).filter(|&b| !all[b] && find(&mut region, b) == r).collect();
+        // One kind of commuting reduction that returns nothing, alone in the region:
+        // any order of the two halves leaves the same word.
+        let lds_op = |i: &Inst| {
+            let name = i.name();
+            (matches!(i.fields, Fields::Ds { .. }) && !name.starts_with("ds_swizzle") && !name.contains("permute"))
+                .then_some(name)
+        };
+        let mut ops = blocks.iter().flat_map(|&b| p.blocks[b].insts.iter().filter_map(lds_op));
+        if let Some(op) = ops.next()
+            && matches!(
+                op,
+                "ds_add_u32"
+                    | "ds_sub_u32"
+                    | "ds_and_b32"
+                    | "ds_or_b32"
+                    | "ds_xor_b32"
+                    | "ds_min_i32"
+                    | "ds_max_i32"
+                    | "ds_min_u32"
+                    | "ds_max_u32"
+            )
+            && ops.all(|next| next == op)
+        {
+            continue;
+        }
         return None;
     }
     let mut meet = vec![(false, false); n];
@@ -3419,6 +3450,34 @@ impl<'a> Lower<'a> {
 
     fn as_int(&mut self, f: V) -> V {
         self.s.m.cast(self.cur, Cast::Bitcast, f, self.s.t.i32)
+    }
+
+    /// A d16 load's 16 bits from `x`, the 32-bit value a float-typed load
+    /// returned, where no view-kind word tells the view's format (images,
+    /// descriptors chosen by control flow). Through a view of an integer
+    /// format the host passes the integer's bits unconverted: a 16-bit
+    /// unsigned (or non-negative signed) value is a tiny denormal there (bits
+    /// up to 0xFFFF), a negative signed one sign-extended (bits from
+    /// 0xFFFF8000), and the console's d16 load gives its low 16 bits;
+    /// converting them as a float gave 0 (or NaN). Every other value is
+    /// converted to a half as before. `VICTORY_D16_BITS=0`: always converted.
+    ///
+    /// From voidopcode/vilocity `e9b8699` `native/` (GPL-3.0-or-later), which
+    /// took it from Op-lite/victory-scarlett D1. `compat/` (GPL-2) was not copied.
+    fn d16_bits(&mut self, at: usize, x: V) -> V {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let i32t = self.s.t.i32;
+        let half = self.s.op(at, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[x]);
+        if !*ON.get_or_init(|| std::env::var_os("VICTORY_D16_BITS").is_none_or(|v| v != "0")) {
+            return half;
+        }
+        let bits = self.s.m.cast(at, Cast::Bitcast, x, i32t);
+        let (top, neg) = (self.s.m.i32(0xFFFF), self.s.m.i32(0xFFFF_7FFF));
+        let small = self.s.m.cmp(at, pred::IULE, bits, top);
+        let negative = self.s.m.cmp(at, pred::IUGT, bits, neg);
+        let integer = self.s.m.bin(at, Bin::Or, small, negative);
+        let low = self.s.m.bin(at, Bin::And, bits, top);
+        self.s.m.select(at, integer, low, half)
     }
 
     /// The SDWA operand selection of source `k`: a byte or word of the
@@ -10652,14 +10711,18 @@ impl<'a> Lower<'a> {
                 None => self.s.m.extract(c, r, ch),
             };
             xs.push(if *d16 {
-                // shortcut: d16 results are taken as floats (rounded to
-                // nearest even); integer formats would keep 16 bits.
-                // `self.cur` is the sample block, or the phi merge when
-                // several immediate samplers were dispatched.
-                let i32t = self.s.t.i32;
+                // Loads and gathers (textureLoad / textureGather): an integer
+                // view passes bits unconverted ([`Self::d16_bits`]). Samples
+                // stay nearest-even halves. `self.cur` is the sample block,
+                // or the phi merge when several immediate samplers were dispatched.
                 let at = self.cur;
-                self.s
-                    .op(at, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[x])
+                if name.starts_with("image_load") || name.starts_with("image_gather") {
+                    self.d16_bits(at, x)
+                } else {
+                    let i32t = self.s.t.i32;
+                    self.s
+                        .op(at, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[x])
+                }
             } else {
                 self.as_int(x)
             });
@@ -11252,6 +11315,9 @@ impl<'a> Lower<'a> {
                     let h = if halves {
                         let low = self.s.m.i32(0xffff);
                         self.s.m.bin(c, Bin::And, f, low)
+                    } else if typed && integer.is_none() {
+                        // No view-kind word: keep an integer's 16 bits ([`Self::d16_bits`]).
+                        self.d16_bits(c, f)
                     } else {
                         let mut h = self
                             .s
@@ -11940,6 +12006,39 @@ mod tests {
     use crate::{io, ir, resource, structure};
 
     const S_ENDPGM: u32 = 0xBF81_0000;
+
+    /// In a lane branch of a console wave64 program, an LDS atomic minimum and then an add
+    /// on one word: split in two host waves, the halves need ordering inside the branch
+    /// (`super::lds_meetings` refuses the region), where two adds alone commute and do not
+    /// (avatarmanz/VIctory-7900XTX #204, flamingo `89e5d6c`).
+    #[test]
+    fn lds_atomics_of_two_kinds_in_a_lane_branch_need_ordering() {
+        let meets = |first: u32, second: u32| {
+            let words: [u32; 13] = [
+                0x7E12_0280, // v_mov_b32 v9, 0 (address and minimum)
+                0x7E04_0281, // v_mov_b32 v2, 1 (increment)
+                0x7D88_0000, // v_cmp_gt_u32 vcc, s0, v0
+                0xBE8C_246A, // s_and_saveexec_b64 s[12:13], vcc
+                0xBF88_0004, // s_cbranch_execz past both atomics
+                0x36 << 26 | first << 18,
+                9 << 8 | 9, // ds_<first> v9, v9
+                0x36 << 26 | second << 18,
+                2 << 8 | 9,  // ds_<second> v9, v2
+                0xBEFE_040C, // s_mov_b64 exec, s[12:13]
+                0x36 << 26 | 0x36 << 18,
+                5 << 24 | 9, // ds_read_b32 v5, v9
+                S_ENDPGM,
+            ];
+            let code: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            let p = ir::build(&code, true, 16).unwrap();
+            let st = structure::structure(&p).unwrap();
+            let all = super::all_lane_blocks(&st).unwrap();
+            super::lds_meetings(&p, &st, &all).is_some()
+        };
+        assert!(!meets(0x07, 0x00), "ds_min_u32 then ds_add_u32");
+        assert!(!meets(0x07, 0x20), "ds_min_u32 then ds_add_rtn_u32");
+        assert!(meets(0x00, 0x00), "two ds_add_u32");
+    }
 
     #[test]
     fn automatic_barriers_keep_fences_and_only_drop_unsafe_sync() {

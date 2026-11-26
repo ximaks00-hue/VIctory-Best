@@ -168,13 +168,16 @@ impl Pending {
     /// are woken and the worker can take the next pipeline (fork #1353).
     fn make_with(&self, build: impl FnOnce() -> Option<HostPipeline>) {
         self.made.get_or_init(|| {
-            match catch_unwind(AssertUnwindSafe(build)) {
+            let pipeline = match catch_unwind(AssertUnwindSafe(build)) {
                 Ok(pipeline) => pipeline,
                 Err(_) => {
                     tracing::warn!(shaders = ?self.shaders, "host pipeline build panicked");
                     None
                 }
-            }
+            };
+            // For the on-screen display: made, or no host pipeline.
+            OVERLAY_MADE[usize::from(pipeline.is_none())].fetch_add(1, Ordering::Relaxed);
+            pipeline
         });
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -223,6 +226,16 @@ fn wait_budget() -> Duration {
 
 /// Pipelines queued and not made yet.
 static WAITING: AtomicU64 = AtomicU64::new(0);
+
+/// Pipelines that finished a build since the start, and those that got no
+/// host pipeline (the host refused it, a shader does not translate, or the
+/// build panicked). For [`super::overlay_counts`].
+static OVERLAY_MADE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// [`OVERLAY_MADE`]: (with a host pipeline, without one).
+pub(crate) fn made() -> (u64, u64) {
+    (OVERLAY_MADE[0].load(Ordering::Relaxed), OVERLAY_MADE[1].load(Ordering::Relaxed))
+}
 
 /// Pipelines queued and not made yet (for the frame line).
 pub(crate) fn waiting() -> u64 {

@@ -41,6 +41,8 @@ mod spread;
 #[cfg(windows)]
 mod ambient;
 #[cfg(windows)]
+mod ambient_depth;
+#[cfg(windows)]
 mod draw;
 pub mod dxgi;
 pub mod fence;
@@ -53,6 +55,8 @@ pub mod framelog;
 mod heap_worker;
 #[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod osd;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]

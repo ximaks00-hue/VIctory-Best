@@ -4,6 +4,14 @@
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Unsafe
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Residency -SeriesS
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd -Fsr4K balanced
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Panel
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Osd
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Profile 8gb
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Profile rtx3070 -Unsafe
+#
+# -Profile 8gb|rtx3070: Safe-compatible 8 GB card windows / texture room.
+# Does not enable ASYNC_SUBMIT, PORT_GUARD, PORT_JOURNAL, or INPLACE.
+# docs/_play_profile_8gb.md
 #
 # Build: .\scripts\build-best.ps1 -Vendor both -Build diag
 # Model: docs/ARCHITECTURE.md
@@ -21,6 +29,18 @@ param(
     [switch]$Fsr,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [switch]$SeriesS,
+    # Diagnostics overlay (VICTORY_PANEL). Off unless -Panel. -NoPanel forces off
+    # even if -More set it. Safe does not turn it on. F3 toggles while focused.
+    # A release build has no panel module.
+    [switch]$Panel,
+    [switch]$NoPanel,
+    # Richer GDI overlay (VICTORY_OSD). Off unless -Osd. Safe does not turn it on.
+    # F9 cycles compact, full, and off while the game window is in front.
+    # GPU temperature needs NVIDIA nvml.dll. The text panel stays VICTORY_PANEL.
+    [switch]$Osd,
+    # 8 GB NVIDIA memory recipe (victory-unified Play-GTA6-RTX3070). rtx3070 is an alias.
+    # Safe stays ASYNC off. Does not set PORT_GUARD, PORT_JOURNAL, or INPLACE.
+    [ValidateSet('8gb', 'rtx3070')][string]$Profile,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
 )
@@ -125,6 +145,7 @@ if ($Vendor -eq 'nvidia') {
         $settings['VICTORY_FILL_WAIT'] = '1'
     }
     if (-not $Safe) {
+        # 12 GB-class widen. -Profile 8gb replaces this pair after the vendor block.
         $settings['VICTORY_CARD_BUFFERS_MIN_KB'] = '64'
         $settings['VICTORY_CARD_BUFFERS_MB']     = '1280'
         # kelvaroq 0041 mesh launch — opt-in until GPU mesh test is green
@@ -233,7 +254,53 @@ if ($fsrPreset) {
     $settings['VICTORY_FSR_4K'] = $fsrPreset
     Write-Host "FSR 4K: $fsrPreset (opt-in; Safe defaults unchanged)."
 }
+# victory-unified RTX 3070 8 GB recipe, Safe subset only.
+# Unified's non-Safe path also sets ASYNC_SUBMIT, PORT_GUARD, and PORT_JOURNAL.
+# Those stay off here. ASYNC_SUBMIT is already -Unsafe only (set above).
+# PORT_GUARD / PORT_JOURNAL are AMD ports #6 and #7; -Port does not set them
+# (-Port is PORT_CONSTANTS + PORT_DESCRIPTORS on AMD). INPLACE is never set.
+# Pass -Unsafe -Port and -More only if you mean to turn a port on yourself.
+$profile8 = $Profile -in @('8gb', 'rtx3070')
+if ($profile8) {
+    $settings['VICTORY_CARD_WINDOWS_MB'] = '256'
+    $settings['VICTORY_TEXTURE_ROOM_PERCENT'] = '95'
+    $bufferNote = 'Card buffer caps stay the engine default (min 1 MB, 1024 MB).'
+    if (-not $Safe -and $Vendor -eq 'nvidia') {
+        if ($settings.Contains('VICTORY_CARD_BUFFERS_MIN_KB')) {
+            [void]$settings.Remove('VICTORY_CARD_BUFFERS_MIN_KB')
+        }
+        $settings['VICTORY_CARD_BUFFERS_MIN_MB'] = '1'
+        $settings['VICTORY_CARD_BUFFERS_MB'] = '1024'
+        $bufferNote = 'Unsafe buffers 1024 MB / min 1 MB (not the 1280 MB / 64 KB widen).'
+    }
+    # Residency's AMBIENT_AIR=1.5 is the indoor floor. Unified's 0.1 fights it.
+    if ($Residency) {
+        $ambientNote = 'Residency keeps AMBIENT and AMBIENT_AIR (unified 0.8 / 0.1 not applied).'
+    } else {
+        $settings['VICTORY_AMBIENT'] = '0.8'
+        $settings['VICTORY_AMBIENT_AIR'] = '0.1'
+        $ambientNote = 'No Residency: AMBIENT=0.8 AMBIENT_AIR=0.1.'
+    }
+    Write-Host "Profile 8gb: CARD_WINDOWS_MB=256 TEXTURE_ROOM_PERCENT=95. $bufferNote $ambientNote"
+    Write-Host "Profile 8gb leaves ASYNC_SUBMIT, PORT_GUARD, PORT_JOURNAL, and INPLACE unset (Safe keeps ASYNC off)."
+    if ($Vendor -eq 'amd') {
+        Write-Host "Profile 8gb on AMD: memory knobs only. Relay and -Port presets are unchanged."
+    }
+}
+# Off by default, including Safe. -Panel opts in; -More can set the variable;
+# -NoPanel forces it off afterwards.
+if ($Panel) {
+    $settings['VICTORY_PANEL'] = '1'
+    Write-Host "Panel: VICTORY_PANEL=1 (F3 hides it while a window of ours is in front). Diagnostics build only."
+}
+if ($Osd) {
+    $settings['VICTORY_OSD'] = '1'
+    Write-Host "OSD: VICTORY_OSD=1 (compact; F9 cycles compact, full, off). Off in Safe unless -Osd. NVIDIA load and temperature; blank on other cards."
+}
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
+if ($NoPanel) {
+    $settings['VICTORY_PANEL'] = '0'
+}
 
 # Clear inherited VICTORY_* except path knobs
 $paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_FIDELITYFX_DIR'

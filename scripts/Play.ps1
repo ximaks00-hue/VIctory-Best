@@ -6,8 +6,16 @@
 #   .\scripts\Play.ps1 -GameDir "..." -SeriesS            # pareto FPS console profile
 #   .\scripts\Play.ps1 -GameDir "..." -Vendor amd -Port
 #   .\scripts\Play.ps1 -GameDir "..." -Vendor amd -Fsr4K quality
+#   .\scripts\Play.ps1 -GameDir "..." -Panel
+#   .\scripts\Play.ps1 -GameDir "..." -Osd
+#   .\scripts\Play.ps1 -GameDir "..." -Profile 8gb
+#   .\scripts\Play.ps1 -GameDir "..." -Profile rtx3070 -Unsafe
 #
 # Defaults (product-correct): Safe ON, Residency ON, Console Series X, Vendor auto.
+# -Profile 8gb|rtx3070 is the RTX 3070 8 GB memory recipe (docs/_play_profile_8gb.md).
+# It does not turn on ASYNC_SUBMIT, PORT_GUARD, PORT_JOURNAL, or INPLACE.
+# The performance panel stays off (Safe). -Panel sets VICTORY_PANEL=1; -NoPanel forces it off.
+# The richer OSD stays off (Safe). -Osd sets VICTORY_OSD=1 (compact; F9 cycles compact/full/off).
 # FSR stays opt-in and needs VICTORY_FIDELITYFX_DIR (DLL not shipped).
 # Implementation presets live in play-best.ps1; this file owns the product contract.
 
@@ -25,6 +33,11 @@ param(
     [switch]$Fsr,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [switch]$SeriesS,
+    [switch]$Panel,
+    [switch]$NoPanel,
+    [switch]$Osd,
+    # RTX 3070 / 8 GB NVIDIA memory recipe. rtx3070 is an alias. docs/_play_profile_8gb.md
+    [ValidateSet('8gb', 'rtx3070')][string]$Profile,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
 )
@@ -65,6 +78,10 @@ if ($Fsr -and $Fsr4K) { throw "Use -Fsr (quality) or -Fsr4K <quality|balanced|pe
 if ($Fsr) { $playArgs['Fsr'] = $true }
 if ($Fsr4K) { $playArgs['Fsr4K'] = $Fsr4K }
 if ($SeriesS) { $playArgs['SeriesS'] = $true }
+if ($Panel) { $playArgs['Panel'] = $true }
+if ($NoPanel) { $playArgs['NoPanel'] = $true }
+if ($Profile) { $playArgs['Profile'] = $Profile }
+if ($Osd) { $playArgs['Osd'] = $true }
 
 & (Join-Path $PSScriptRoot 'play-best.ps1') @playArgs
 exit $LASTEXITCODE

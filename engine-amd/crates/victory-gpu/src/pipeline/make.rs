@@ -162,7 +162,11 @@ impl Pending {
                 super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
                 made
             };
-            let _ = self.made.set(made);
+            let failed = made.is_none();
+            if self.made.set(made).is_ok() {
+                // For the on-screen display: made, or no host pipeline.
+                OVERLAY_MADE[usize::from(failed)].fetch_add(1, Ordering::Relaxed);
+            }
         }
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -476,6 +480,17 @@ fn screens_first() -> bool {
 
 /// Pipelines queued and not made yet.
 static WAITING: AtomicU64 = AtomicU64::new(0);
+
+/// Pipelines that finished a build since the start, and those that got no
+/// host pipeline (the host refused it, a shader does not translate, the
+/// driver's compiler crashed on the key before, or the build panicked).
+/// For [`super::overlay_counts`].
+static OVERLAY_MADE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// [`OVERLAY_MADE`]: (with a host pipeline, without one).
+pub(crate) fn made() -> (u64, u64) {
+    (OVERLAY_MADE[0].load(Ordering::Relaxed), OVERLAY_MADE[1].load(Ordering::Relaxed))
+}
 
 /// Pipelines queued and not made yet (for the frame line).
 pub(crate) fn waiting() -> u64 {

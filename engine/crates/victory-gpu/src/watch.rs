@@ -28,10 +28,16 @@
 //! bit ([`PUBLISHED`]): a range whose blocks all have theirs is answered
 //! from the journal alone, with no lock of the guards and no kernel call
 //! ([`light`]).
+//!
+//! `VICTORY_WATCH_APART=1` (off by default; Vertex `33f26c4`) asks the kernel
+//! about different pages side by side. The journal is not held across
+//! `GetWriteWatch`. Overlapping pages wait, and a submission's ahead asking
+//! holds the same gate for writing. The guards stay under the journal, which
+//! is the order the rest of this file already uses.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, RwLock};
 
 /// The unit tracked and copied: 64 KiB, the console's page (the kernel's
 /// 4 KiB pages fold into it). Finer units made the checks of the world's
@@ -203,6 +209,70 @@ fn journal_free() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_JOURNAL_FREE").is_some_and(|v| v == "1"))
 }
 
+/// Whether askings about different pages go to the kernel side by side
+/// (`VICTORY_WATCH_APART=1`; off by default). Vertex `33f26c4`.
+fn watch_apart() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WATCH_APART").is_some_and(|v| v == "1"))
+}
+
+/// Ahead askings ([`ask_ahead`], [`ask_once`]) hold this for writing so a
+/// side-by-side asking cannot reset the kernel's bits before that answer
+/// is in the journal. Taken before [`JOURNAL`].
+static APART_GATE: RwLock<()> = RwLock::new(());
+
+/// Page ranges a side-by-side asking has reset, or is about to, and has not
+/// yet noted. A second asking of any of those pages waits.
+static APART_HELD: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+static APART_LANDED: Condvar = Condvar::new();
+
+thread_local! {
+    static APART_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct ApartWriteFlag;
+
+impl Drop for ApartWriteFlag {
+    fn drop(&mut self) {
+        APART_WRITE.with(|held| held.set(false));
+    }
+}
+
+/// Write side of [`APART_GATE`]. `None` when the switch is off, or this
+/// thread already holds it (`ask_once` calls `ask_ahead`).
+fn apart_write_guard() -> Option<(std::sync::RwLockWriteGuard<'static, ()>, ApartWriteFlag)> {
+    if !watch_apart() || APART_WRITE.with(|held| held.get()) {
+        return None;
+    }
+    let guard = APART_GATE.write().unwrap_or_else(|e| e.into_inner());
+    APART_WRITE.with(|held| held.set(true));
+    Some((guard, ApartWriteFlag))
+}
+
+struct ApartClaim(usize, usize);
+
+impl ApartClaim {
+    fn take(first: usize, last: usize) -> ApartClaim {
+        let mut held = APART_HELD.lock().unwrap_or_else(|e| e.into_inner());
+        while held.iter().any(|&(a, b)| a < last && first < b) {
+            held = APART_LANDED.wait(held).unwrap_or_else(|e| e.into_inner());
+        }
+        held.push((first, last));
+        ApartClaim(first, last)
+    }
+}
+
+impl Drop for ApartClaim {
+    fn drop(&mut self) {
+        let mut held = APART_HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = held.iter().position(|&r| r == (self.0, self.1)) {
+            held.swap_remove(at);
+        }
+        drop(held);
+        APART_LANDED.notify_all();
+    }
+}
+
 /// Frame-line summary when any s2 switch counted work.
 pub(crate) fn switch_line(frames: f64) {
     if frames <= 0.0 {
@@ -251,6 +321,7 @@ const AHEAD_MAX: usize = (1 << 30) / PAGE;
 /// 456 ms, in run 14). Ranges that are not write-watched, or lie alone, are
 /// left to `writes`.
 pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
+    let _gate = apart_write_guard();
     let mut pieces: Vec<(usize, usize)> = ranges
         .iter()
         .filter(|r| r.0 < r.1)
@@ -332,6 +403,7 @@ pub(crate) fn slow_asks() -> [u64; 3] {
 
 /// The submission's refreshes are done: `writes` asks the kernel again.
 pub(crate) fn ask_ahead_done() {
+    let _gate = apart_write_guard();
     let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
     if !j.kept {
         j.ahead.clear();
@@ -369,6 +441,7 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     if !once() {
         return;
     }
+    let _gate = apart_write_guard();
     // The light refresh: a few of the holes known by their bits are asked
     // of Windows again, a submission at a time ([`look_at_holes`]).
     if light_kept() {
@@ -574,6 +647,7 @@ fn ask_remaining(j: &mut Journal, ranges: &[(usize, usize)]) {
 /// The submission's one asking stands no longer: its refreshes are done,
 /// or title memory was written in a way the journal was not told.
 pub(crate) fn ask_once_end() {
+    let _gate = apart_write_guard();
     let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
     if j.kept {
         j.kept = false;
@@ -803,6 +877,9 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
 /// without); 2, a range whose blocks all have their bit is answered from
 /// the journal.
 fn writes_as(start: usize, end: usize, guarded: bool, light: u8) -> Option<(u64, Vec<(usize, u64)>)> {
+    if watch_apart() {
+        return writes_apart(start, end, guarded, light);
+    }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
     // Asked ahead with the submission's other ranges: the journal has it.
@@ -918,6 +995,96 @@ fn writes_as(start: usize, end: usize, guarded: bool, light: u8) -> Option<(u64,
             .range(first..last)
             .map(|(&p, &w)| (p, w))
             .collect(),
+    ))
+}
+
+/// [`writes_as`] with `GetWriteWatch` off the journal (`VICTORY_WATCH_APART=1`).
+/// Overlapping pages wait ([`ApartClaim`]). The guards are still asked under
+/// the journal, so this keeps the file's lock order (journal, then guards).
+fn writes_apart(start: usize, end: usize, guarded: bool, light: u8) -> Option<(u64, Vec<(usize, u64)>)> {
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    let _gate = APART_GATE.read().unwrap_or_else(|e| e.into_inner());
+    let _claim = ApartClaim::take(first, last);
+    let mut j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(answer) = cached(&j, first, last) {
+        return Some(answer);
+    }
+    if guarded && light == 2 && published(&j, first * PAGE, last * PAGE) {
+        LIGHT_ASKS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        j.asked += 1;
+        return Some((
+            j.asked,
+            j.written.range(first..last).map(|(&p, &w)| (p, w)).collect(),
+        ));
+    }
+    let known_view = guarded && known_view(first * PAGE);
+    let kernel = if known_view {
+        None
+    } else {
+        drop(j);
+        #[cfg(feature = "diagnostics")]
+        let started = std::time::Instant::now();
+        let found = kernel_written_free(first, last);
+        j = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(feature = "diagnostics")]
+        {
+            let us = started.elapsed().as_micros() as u64;
+            if found.is_none() {
+                crate::copystat::add(crate::copystat::C::WatchFailedUs, us);
+            }
+        }
+        if count_asks() {
+            let count = (last.saturating_sub(first)) * PAGE / KERNEL_PAGE;
+            j.stats.calls[Caller::Other as usize] += 1;
+            j.stats.pages[Caller::Other as usize] += count as u64;
+        }
+        found
+    };
+    let failed = kernel.is_none();
+    #[cfg(feature = "diagnostics")]
+    crate::copystat::add(
+        if known_view {
+            crate::copystat::C::WatchKnownView
+        } else {
+            crate::copystat::C::WatchFailed
+        },
+        failed as u64,
+    );
+    #[cfg(feature = "diagnostics")]
+    if failed && !known_view && guarded {
+        failed_asking(first * PAGE, last * PAGE);
+    }
+    let guarded_pages = if failed {
+        if !guarded {
+            return None;
+        }
+        #[cfg(feature = "diagnostics")]
+        let guarding = std::time::Instant::now();
+        let written = guard(first * PAGE, last * PAGE);
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::GuardUs, guarding.elapsed().as_micros() as u64);
+        written?
+    } else {
+        Vec::new()
+    };
+    #[cfg(feature = "diagnostics")]
+    if !known_view && kernel.is_some() {
+        use crate::copystat::{C, add};
+        add(C::Watches, 1);
+    }
+    j.asked += 1;
+    let now = j.asked;
+    let pages: Vec<usize> = kernel.unwrap_or_default().into_iter().chain(guarded_pages).collect();
+    for &page in &pages {
+        j.written.insert(page, now);
+    }
+    if failed && light != 0 {
+        LIGHT_ASKS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        publish(&j, &pages, first * PAGE, last * PAGE, told());
+    }
+    Some((
+        now,
+        j.written.range(first..last).map(|(&p, &w)| (p, w)).collect(),
     ))
 }
 

@@ -2,7 +2,7 @@
 
 # Kelvaroq — отчёт по репозиторию
 
-Источник: только `d:\GTA 6 inD3X\kelvaroq` (origin `https://github.com/fablinoo/kelvaroq.git`). Версия пакета `0.2.0` (`Cargo.toml`). HEAD = `main`, тег `v0.2.0`.
+Источник: `d:\GTA 6 inD3X\kelvaroq` (origin historically `https://github.com/fablinoo/kelvaroq.git`). **2026-11-27:** canonical org is [stellarr-studio/kelvaroq](https://github.com/stellarr-studio/kelvaroq) — local clone `kelvaroq-stellarr` matches tip **`e062a82`** bit-identical; no new code vs pinned Best donor. Версия пакета `0.2.0` (`Cargo.toml`).
 
 ## 1. Идентичность и происхождение
 

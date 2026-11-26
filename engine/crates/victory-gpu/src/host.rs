@@ -2849,6 +2849,19 @@ fn rehash_runs() -> bool {
     }
 }
 
+/// Whether the compares of ranges of one copy in the card's memory whose
+/// pieces and result places follow each other go in one pass
+/// (`VICTORY_CARD_COMPARE_JOIN=0`: a pass each). On unless set to `0`.
+///
+/// The compare after the lists ran a pass per declared range: some 390 a
+/// frame walking in the prison, one dispatch each. Ranges of one copy, in
+/// one mode, whose pieces and result places follow each other hash and flag
+/// the same pieces at the same places either way.
+fn compare_join() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_COMPARE_JOIN").is_none_or(|v| v != "0"))
+}
+
 /// Since the last frame-rate line, of our own passes over copies in the
 /// card's memory: hash passes after ranges were sent up, the pieces they
 /// hashed, and compare passes after the lists.
@@ -5065,9 +5078,14 @@ pub(crate) fn walls_trace() -> bool {
 fn read_backs(list: &HostList) {
     // Textures shaders wrote that the title reads on the CPU
     // ([`crate::texback`]).
-    for back in &list.deferred().texture_backs {
-        crate::texback::land(back);
-    }
+    let deferred = list.deferred();
+    let texture_backs: Vec<&crate::texback::Back> = deferred.texture_backs.iter().collect();
+    crate::texback::land_many(&texture_backs);
+    drop(deferred);
+    read_backs_buffers(list);
+}
+
+fn read_backs_buffers(list: &HostList) {
     for (buffer, at, [row, rows, pitch]) in &list.deferred().backs {
         let mut data = std::ptr::null_mut();
         // SAFETY: a read-back buffer of ours, written by the list that has
@@ -5827,18 +5845,45 @@ impl Host {
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
+                    // Ranges of one copy whose pieces and result places follow each other,
+                    // in one mode, go in one pass (`VICTORY_CARD_COMPARE_JOIN=0`: a pass each).
+                    let join = compare_join();
+                    let mut pending: Option<(u64, u64, u32, crate::shadow::CardSpan, u32, u32)> = None;
+                    let flush = |p: Option<(u64, u64, u32, crate::shadow::CardSpan, u32, u32)>| {
+                        if let Some((buffer, before, hashed, span, at, mode)) = p {
+                            let constants = [span.first, span.skew, hashed, span.pieces, at * 4, mode];
+                            list.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
+                            list.SetComputeRootShaderResourceView(1, buffer);
+                            list.SetComputeRootUnorderedAccessView(2, before);
+                            list.Dispatch(card_compare_groups(span.pieces), 1, 1);
+                            CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
+                        }
+                    };
                     for r in plan.ranges.iter().filter(|r| r.compared) {
                         let Some((_, Some(before), size)) = r.shadow.card_sides() else {
                             continue;
                         };
                         let hashed = r.shadow.card_hashed().unwrap_or(size) as u32;
-                        let constants = [r.span.first, r.span.skew, hashed, r.span.pieces, r.at * 4, if flown { 2 } else { 1 }];
-                        list.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
-                        list.SetComputeRootShaderResourceView(1, r.shadow.buffer.GetGPUVirtualAddress());
-                        list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
-                        list.Dispatch(card_compare_groups(r.span.pieces), 1, 1);
-                        CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
+                        let (buffer, before_at) = (r.shadow.buffer.GetGPUVirtualAddress(), before.GetGPUVirtualAddress());
+                        let mode = if flown { 2 } else { 1 };
+                        if join
+                            && let Some((b, h, s, span, at, m)) = pending.as_mut()
+                            && *b == buffer
+                            && *h == before_at
+                            && *s == hashed
+                            && *m == mode
+                            && span.skew == r.span.skew
+                            && span.first + span.pieces == r.span.first
+                            && *at + span.pieces == r.at
+                        {
+                            span.pieces += r.span.pieces;
+                            span.to = r.span.to;
+                            continue;
+                        }
+                        flush(pending.take());
+                        pending = Some((buffer, before_at, hashed, r.span, r.at, mode));
                     }
+                    flush(pending.take());
                     // The fetch inside the flight (`inflight_fetch`): behind
                     // every compare of the list, the pieces they flagged go
                     // to slots in the PC's memory.
@@ -6399,8 +6444,14 @@ impl Host {
             match item {
                 Late::Run(mut flight) => {
                     last = flight.number;
+                    {
+                        let guards: Vec<_> = flight.lists.iter().map(|l| l.host().deferred()).collect();
+                        let texture_backs: Vec<&crate::texback::Back> =
+                            flight.order.iter().flat_map(|&i| guards[i].texture_backs.iter()).collect();
+                        crate::texback::land_many(&texture_backs);
+                    }
                     for &i in &flight.order {
-                        read_backs(flight.lists[i].host());
+                        read_backs_buffers(flight.lists[i].host());
                     }
                     if let Some(card) = flight.card {
                         self.card_done(card);
@@ -6942,8 +6993,14 @@ impl Host {
                 match item {
                     Late::Run(mut flight) => {
                         last = flight.number;
+                        {
+                            let guards: Vec<_> = flight.lists.iter().map(|l| l.host().deferred()).collect();
+                            let texture_backs: Vec<&crate::texback::Back> =
+                                flight.order.iter().flat_map(|&i| guards[i].texture_backs.iter()).collect();
+                            crate::texback::land_many(&texture_backs);
+                        }
                         for &i in &flight.order {
-                            read_backs(flight.lists[i].host());
+                            read_backs_buffers(flight.lists[i].host());
                         }
                         if let Some(card) = flight.card {
                             self.card_done(card);
@@ -10227,6 +10284,9 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
+#[cfg(feature = "diagnostics")]
+mod panel;
+
 struct Presenter {
     swap_chain: IDXGISwapChain3,
     width: u32,
@@ -10241,6 +10301,8 @@ struct Presenter {
     meter: Meter,
     /// Draws a second present plane over the first (made on first need).
     blend: Option<Option<Blend>>,
+    #[cfg(feature = "diagnostics")]
+    panel: panel::Panel,
 }
 
 /// The console's display hardware lays its overlay plane (interface and
@@ -10432,6 +10494,13 @@ impl Meter {
         }
     }
 
+    /// Whether the next frame counted makes the frame-rate line (it zeroes
+    /// the counters the panel reads).
+    #[cfg(feature = "diagnostics")]
+    fn line_due(&self) -> bool {
+        self.since.elapsed() >= std::time::Duration::from_secs(1)
+    }
+
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
         #[cfg(feature = "diagnostics")]
@@ -10440,6 +10509,7 @@ impl Meter {
         crate::copystat::presented();
         crate::watch::presented();
         self.frames += 1;
+        crate::osd::frame(hwnd);
         #[cfg(feature = "diagnostics")]
         {
             self.copy_stats_frames += 1;
@@ -10467,6 +10537,24 @@ impl Meter {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
         let dropped = crate::draw::take_dropped() as f64 / frames;
+        {
+            let (cached, translated) = crate::shader_cache::counts();
+            let (made, unmade, failed) = crate::pipeline::overlay_counts();
+            crate::osd::second(crate::osd::Second {
+                fps,
+                ms,
+                draws,
+                cpu,
+                gpu,
+                back: back_ms,
+                shaders: [cached, translated, failed],
+                pipelines: [made, crate::pipeline::making(), unmade],
+                dropped,
+                copies: [copy_ms, copy_mb],
+                textures: [texture_ms, texture_mb],
+                back_mb,
+            });
+        }
         let indirect = crate::list::take_indirect() as f64 / frames;
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
@@ -10932,6 +11020,8 @@ impl Host {
             // title's own frame, which the lines below read back).
             crate::fpsbox::draw(self, list, &back, (width, height, format));
             #[cfg(feature = "diagnostics")]
+            p.panel.draw(self, copy, &back, (width, height), format);
+            #[cfg(feature = "diagnostics")]
             let capture = crate::capture::wanted(frame)
                 .then(|| crate::capture::read_back(&self.device, list, texture))
                 .flatten();
@@ -10968,6 +11058,11 @@ impl Host {
                 ONCE.call_once(|| {
                     tracing::error!("Present answered {:#010x} (said once): the first call to report it, frame {frame}", shown.0 as u32);
                 });
+            }
+            #[cfg(feature = "diagnostics")]
+            if shown.is_ok() {
+                let due = p.meter.line_due();
+                p.panel.frame(due);
             }
             p.meter.frame(p.hwnd);
             #[cfg(feature = "diagnostics")]
@@ -11021,6 +11116,8 @@ impl Host {
                 hwnd,
                 meter: Meter::new(),
                 blend: None,
+                #[cfg(feature = "diagnostics")]
+                panel: panel::Panel::new(),
             })
         }
     }

@@ -126,6 +126,10 @@ fn build() -> [u8; 32] {
             // klbf-lab: wave32 PS/VS halves on host wave64; NaN/Inf colour/UAV guard
             "VICTORY_PS_HALVES",
             "VICTORY_NAN_GUARD",
+            // vilocity native: named programs wait at every barrier; d16 loads
+            // keep integer bits when no view-kind word is present.
+            "VICTORY_GROUP_SYNC_FULL",
+            "VICTORY_D16_BITS",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

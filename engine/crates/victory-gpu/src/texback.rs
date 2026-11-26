@@ -53,17 +53,29 @@ fn kinds() -> &'static [(u64, u32, u32)] {
     })
 }
 
-/// The tile (swizzle) modes whose textures are copied back: `VICTORY_TEXTURE_BACK_MODES`, a
-/// comma list of mode numbers, "0" (linear only) when unset.
-fn modes_allowed() -> &'static [u32] {
-    static MODES: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
-    MODES.get_or_init(|| {
-        std::env::var("VICTORY_TEXTURE_BACK_MODES")
-            .unwrap_or_else(|_| "0".into())
-            .split(',')
-            .filter_map(|m| m.trim().parse().ok())
-            .collect()
-    })
+/// Tile modes copied back.
+///
+/// `VICTORY_TEXTURE_BACK_MODES` is a comma list of mode numbers. Unset: every
+/// addressable mode, including pipe/bank XOR. Set, including `0`: only those
+/// modes.
+///
+/// Neptune's linear-only default (unset meant `"0"`) predates XOR address
+/// patterns. Tiling XOR ocean height maps with no pattern failed, and a
+/// linear-only filter was what kept the bad copies from painting foam and
+/// black patches. With Series X / Series S XOR patterns (PastiiJay/klbf-lab
+/// `ee7081b`, from MiamiGame/XTP `00c60fb` + `188d895` and Mesa addrlib, MIT)
+/// an unset list is what lets water physics read those height maps. Set the
+/// variable to `0` to keep the old linear-only filter.
+fn modes_allowed() -> Option<&'static [u32]> {
+    static MODES: OnceLock<Option<Vec<u32>>> = OnceLock::new();
+    MODES
+        .get_or_init(|| match std::env::var("VICTORY_TEXTURE_BACK_MODES") {
+            Err(std::env::VarError::NotPresent) => None,
+            Ok(spec) => Some(spec.split(',').filter_map(|m| m.trim().parse().ok()).collect()),
+            // Not Unicode: keep the old safe filter rather than copying every mode.
+            Err(_) => Some(vec![0]),
+        })
+        .as_deref()
 }
 
 /// Whether title texture `resource` is of a kind copied back.
@@ -137,7 +149,7 @@ impl Target {
             ONCE.call_once(|| tracing::warn!(mode, "a texture to copy back has no addressing in its swizzle mode: not copied back"));
             return None;
         }
-        if !modes_allowed().contains(&mode) {
+        if modes_allowed().is_some_and(|modes| !modes.contains(&mode)) {
             return None;
         }
         let end = at.checked_add(size).filter(|&end| at != 0 && end > at)?;
@@ -221,57 +233,161 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        tracing::info!(
+            width = desc.Width,
+            height = desc.Height,
+            format = desc.Format.0,
+            swizzle = target.layout.desc.swizzle.0,
+            "a texture shaders wrote is copied back into title memory, the first (VICTORY_TEXTURE_BACK)"
+        );
+    });
     Some(Back { buffer, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
 }
 
 /// Once the list has run, tile its texels back into the same title allocation.
+///
+/// Scratch is thread-local and the ticket lock is held only across the
+/// title write (XaviFortes/VIctory-RDNA `e4250eb`, GPL-3.0-or-later), so
+/// [`land_many`] can tile non-overlapping readbacks together. Kinds,
+/// `VICTORY_TEXTURE_BACK_MODES`, and XOR addressing are unchanged.
 pub(crate) fn land(back: &Back) {
     static COPIED: AtomicU64 = AtomicU64::new(0);
     static STALE: AtomicU64 = AtomicU64::new(0);
-    let _mapping = crate::watch::title_memory_reading();
-    let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
-    if !back.ticket.valid.load(Ordering::Acquire) {
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let note_stale = || {
         let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
         if skipped.is_power_of_two() {
             tracing::info!(skipped, "skipping texture readbacks whose title allocation changed");
         }
+    };
+    if !back.ticket.valid.load(Ordering::Acquire) {
+        note_stale();
         return;
     }
+    let _mapping = crate::watch::title_memory_reading();
     let (at, end) = back.range();
     let size = end - at;
-    let mut tiled = vec![0u8; size];
-    // Keep title bytes the subresources do not cover.
-    if !crate::host::read_into(at as *const u8, &mut tiled) {
+    SCRATCH.with_borrow_mut(|tiled| {
+        tiled.resize(size, 0);
+        // Keep title bytes the subresources do not cover.
+        if !crate::host::read_into(at as *const u8, &mut tiled[..size]) {
+            return;
+        }
+        let mut data = std::ptr::null_mut();
+        // SAFETY: our read-back buffer, written by the list that has run.
+        unsafe {
+            if back.buffer.Map(0, None, Some(&mut data)).is_err() || data.is_null() {
+                return;
+            }
+        }
+        for (i, (footprint, &rows)) in back.footprints.iter().zip(&back.rows).enumerate() {
+            let (mip, slice) = (i as u32 % back.mips, i as u32 / back.mips);
+            let f = footprint.Footprint;
+            let pitch = f.RowPitch as usize;
+            let len = pitch * rows as usize * f.Depth as usize;
+            // SAFETY: the subresource's part of the mapped buffer.
+            let linear = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len) };
+            if let Err(e) = back.layout.tile(&mut tiled[..size], mip, slice, linear, pitch, pitch * rows as usize) {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| {
+                    tracing::warn!(
+                        ?e,
+                        mip,
+                        slice,
+                        swizzle = back.layout.desc.swizzle.0,
+                        "a texture copied back could not be tiled"
+                    )
+                });
+                // SAFETY: mapped above.
+                unsafe { back.buffer.Unmap(0, None) };
+                return;
+            }
+        }
+        // SAFETY: mapped above.
+        unsafe { back.buffer.Unmap(0, None) };
+        let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
+        if !back.ticket.valid.load(Ordering::Acquire) {
+            note_stale();
+            return;
+        }
+        crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
+        drop(_ticket_guard);
+        let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
+        if copied == 1 || copied.is_multiple_of(128) {
+            tracing::info!(copied, bytes = size, "texture readback landed");
+        }
+    });
+}
+
+/// This tree has no `land` worker pool. Up to four scoped threads, the same
+/// width AMD's `each_view` uses for views (`VICTORY_VIEW_THREADS`, default 4).
+fn land_parallel(active: &[&Back]) {
+    let asked = std::env::var("VICTORY_VIEW_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(4usize);
+    let workers = asked.clamp(1, 16).min(active.len());
+    if workers <= 1 {
+        for back in active {
+            land(back);
+        }
         return;
     }
-    let mut data = std::ptr::null_mut();
-    // SAFETY: our read-back buffer, written by the list that has run.
-    unsafe {
-        if back.buffer.Map(0, None, Some(&mut data)).is_err() || data.is_null() {
-            return;
+    std::thread::scope(|scope| {
+        for t in 0..workers {
+            scope.spawn(move || {
+                for (i, back) in active.iter().enumerate() {
+                    if i % workers == t {
+                        land(back);
+                    }
+                }
+            });
         }
+    });
+}
+
+/// Lands a flight's texture readbacks in order, skipping earlier readbacks to
+/// the exact same allocation and tiling non-overlapping textures in parallel.
+///
+/// From XaviFortes/VIctory-RDNA `e4250eb` / `af65a79` (GPL-3.0-or-later).
+pub(crate) fn land_many(backs: &[&Back]) {
+    if backs.is_empty() {
+        return;
     }
-    for (i, (footprint, &rows)) in back.footprints.iter().zip(&back.rows).enumerate() {
-        let (mip, slice) = (i as u32 % back.mips, i as u32 / back.mips);
-        let f = footprint.Footprint;
-        let pitch = f.RowPitch as usize;
-        let len = pitch * rows as usize * f.Depth as usize;
-        // SAFETY: the subresource's part of the mapped buffer.
-        let linear = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len) };
-        if let Err(e) = back.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
-            // SAFETY: mapped above.
-            unsafe { back.buffer.Unmap(0, None) };
-            return;
+    if backs.len() == 1 {
+        land(backs[0]);
+        return;
+    }
+    // Keep only the last readback for any identical `(at, end)` range since
+    // `record` copies all subresources of the texture.
+    let mut active: Vec<&Back> = Vec::with_capacity(backs.len());
+    for (i, &back) in backs.iter().enumerate() {
+        let range = back.range();
+        if backs[i + 1..].iter().any(|later| later.range() == range) {
+            continue;
         }
+        active.push(back);
     }
-    // SAFETY: mapped above.
-    unsafe { back.buffer.Unmap(0, None) };
-    crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
-    let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
-    if copied == 1 || copied.is_multiple_of(128) {
-        tracing::info!(copied, bytes = size, "texture readback landed");
+    if active.len() <= 1 {
+        if let Some(&back) = active.first() {
+            land(back);
+        }
+        return;
+    }
+    // If any two distinct ranges overlap, fall back to sequential order.
+    let mut sorted: Vec<(usize, usize)> = active.iter().map(|b| b.range()).collect();
+    sorted.sort_unstable();
+    let overlaps = sorted.windows(2).any(|w| w[0].1 > w[1].0);
+    if overlaps {
+        for back in active {
+            land(back);
+        }
+    } else {
+        land_parallel(&active);
     }
 }
 

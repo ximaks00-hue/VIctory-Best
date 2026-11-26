@@ -23,6 +23,8 @@
 
 #[cfg(windows)]
 mod console_insn;
+#[cfg(windows)]
+mod console_ops;
 mod crash;
 pub mod prepare;
 pub mod resolve;
