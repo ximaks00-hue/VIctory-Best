@@ -57,8 +57,9 @@ Legend: ● present (default-on) · ◐ opt-in env · ○ absent · — N/A
 
 | Flag | Effect |
 |---|---|
-| `-Safe` | `ASYNC_SUBMIT=0`, `WATCH_RESERVATION=0`, `QUEUE2=0`, `FILL_WAIT=1` (NVIDIA); AMD also clears thin/hoist/stretch. Prefer until ASYNC_SUBMIT UAF pin rewrite |
-| `-Port` | AMD `PORT_*` |
+| `-Safe` (default) | `ASYNC_SUBMIT=0`, `WATCH_RESERVATION=0`, `QUEUE2=0`, `FILL_WAIT=1` (NVIDIA); AMD also clears thin/hoist/stretch. On unless `-Unsafe` |
+| `-Unsafe` | Restores aggressive mid-risk (ASYNC_SUBMIT on) until pin rewrite |
+| `-Port` | AMD `PORT_*` (opt-in; Claims/GUARD_HOT incomplete) |
 | `-Residency` | both: `RESIDENCY`, `BAKE_UPLOAD`, `REBAR` 2048, `LEVELS_ON_DEMAND`, `AMBIENT_AIR`; AMD also `TABLE_STRIDES`; NVIDIA `cache-pareto`. Critical commit halves/off REBAR + 8 MiB prefetch |
 | `-Bake` | `VICTORY_BAKE_UPLOAD=1` (also set by `-Residency`) |
 | `-Fsr` | AMD FSR preset; needs `VICTORY_FIDELITYFX_DIR` (`3a56fe3`); sets `VICTORY_FSR_4K` for image patch (`3401c43`) |
@@ -68,6 +69,6 @@ Legend: ● present (default-on) · ◐ opt-in env · ○ absent · — N/A
 
 Surgical ports + unit tests; dual engines; credit donors; no xcl GPL-2; no blind `git apply`.
 
-**Audit HEADs:** `b05f845` / `b10d721` (2026-11-26). **Gap list:** `docs/_gap_audit.md`. **Executive:** `docs/_full_audit.md`.
+**HEADs:** `docs/PROGRESS.md`. **Gap list:** `docs/_gap_audit.md` (historical ranks). **Executive:** `docs/_full_audit.md`. **Open detail:** `docs/_remaining_fixes.md`.
 
-**Open portable queue:** Marvisak watch/phi backlog. Audit wave closed: POPS AMD, release_tables, 0061. **Defer:** UMA 0062/0063, xcl UMA, writeback production.
+**Open / deferred:** ASYNC_SUBMIT pin rewrite · dump-needed removal/RAYS · writeback relay/AMD Mapping · Claims/GUARD_HOT · UMA 0062/0063 · dead_on_edge · sky raise sample. Dual-engine signature/VIEW_ADDRESSES fork is **by design**.

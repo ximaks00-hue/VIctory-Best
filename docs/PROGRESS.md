@@ -6,39 +6,31 @@ See `docs/_critical_triage.md`.
 
 ### Landed
 
-- AMD SHOW_AFTER heap_worker `bd60cac`
-- AMD QUICK_FIND `any` key `1a2f6a4`
-- NVIDIA TEXTURE_BACK default-on `dc2d10c`
-- NVIDIA LOD undef (cool_fox `caec503`)
-- NVIDIA victory-fork +4 → `8c02dee`
-- AMD PORT_CBV / GUARD(partial) / JOURNAL(heaps) / OUTPUT → `9008098` (default-off)
-- Fence wait harden + RTV/DSV fence-retire → `2eddec7` / `69b4692`
-- NVIDIA fill_ahead default-wait (`VICTORY_FILL_WAIT=0` opt-out)
-- descriptor `record_key` probe + residency critical caps → `b9a240f` / `79ed44a`
-- `-Safe` ASYNC_SUBMIT=0 + FILL_WAIT; Residency/RT docs (Best `eb3b6f0`)
-- host! soft-fail (no panic) → `65465a0` / `9a6bb28`
-- Launcher quoting / script TargetDir+diag guards
-- COMPAT SLOT_VIEWS corrected
+- AMD SHOW_AFTER / QUICK_FIND / PORT_CBV+JOURNAL heaps / OUTPUT
+- NVIDIA fork +4, LOD undef, TEXTURE_BACK default-on
+- Fence wait + RTV/DSV retire → `2eddec7` / `69b4692`
+- fill_ahead default-wait; `-Safe` ASYNC_SUBMIT=0
+- record_key probe + residency critical → `b9a240f` / `79ed44a`
+- host! soft-fail → `65465a0` / `9a6bb28`
+- Writeback gated (`VICTORY_WRITEBACK=1`) + ambient sky capture → `03e1c06` / `791af3b`
+- AMD Notes 64-shard (`VICTORY_PORT_JOURNAL=1`) in `791af3b`
 
-Upstream notes: `docs/_upstream_pull.md` · remaining wave: `docs/_remaining_fixes.md`
+Details: `docs/_upstream_pull.md`, `docs/_remaining_fixes.md`
 
 ### In flight
 
-- writeback · PORT_GUARD deep · ambient sky · dead_on_edge
+_(none)_
 
-### Skipped / deferred
+### Still deferred
 
-- kelvaroq README-only
-- Belobug ambient donor (use VItoriaBr sky path instead)
-- device removal / RAYS root cause — needs dump
+- AMD range Mapping (writeback uses global lock); Claims/GUARDS/GUARD_HOT
+- writeback relay/stall hooks
+- ambient sky raise sample; dead_on_edge (fill_phis)
+- device removal / RAYS root — needs dump
 
 ## HEADs
 
 | Engine | HEAD |
 |---|---|
-| `engine/` | `65465a0` _(writeback/ambient WIP)_ |
-| `engine-amd/` | `9a6bb28` _(ambient/writeback WIP)_ |
-
-## Still open
-
-device removal/RAYS root (dump) · writeback · PORT_GUARD deep · ambient · dead_on_edge
+| `engine/` | `65465a0` |
+| `engine-amd/` | `791af3b` |

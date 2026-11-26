@@ -1,0 +1,17 @@
+# VItoriaBr NVIDIA stability port (engine)
+
+Surgical port from `d:\GTA 6 inD3X\VItoriaBr` (uiliannn) onto `engine` branch `feat/vitoriabr-stability` (main `4c869e9`). GPL-3.0-or-later, same terms as both trees. Only pieces that still exist as a new function or a small additive hunk on current `main` were copied. Current VItoriaBr `HEAD` was compared, not only the README.
+
+## Landed
+
+- `crates/victory-shader/src/emit/lower.rs` — `barrier_mode` (uiliannn `f2a2097`). The title's `s_barrier` keeps its memory fence. Automatic mode (the new default) drops `SYNC_THREAD_GROUP` only when the host wave is narrower than the console wave, the group is one console wave, and the barrier sits in a block not every lane is sure to reach (`fence_only`, already computed). `VICTORY_GROUP_SYNC=0|1|2` keep their previous meanings. Translation-added LDS meetings still wait unless the switch is `0`. Unit test `automatic_barriers_keep_fences_and_only_drop_unsafe_sync`.
+- `crates/victory-shader/src/emit/mod.rs` — `parse_group_sync`: unset / `auto` is mode `3`. `loop_limit` reads `VICTORY_SHADER_LOOP_LIMIT` in every build, not only `diagnostics` (uiliannn README; current VItoriaBr `loop_limit`). The default stays `1 << 20`. Test `group_sync_defaults_to_auto_and_keeps_explicit_overrides`.
+
+## Skipped
+
+- **Shadow buffer resource-state tracking** (`279c90a`, `ensure_buffer_state`, `Shadow::state`). Written against an older `HostList` that clamped indirect arguments in the title buffer and left it in `UNORDERED_ACCESS`. Later upstream (present in both trees) copies those arguments into a scratch UAV and tracks that scratch with `indirect_readable` / `indirect_common` / `indirect_state`. Current VItoriaBr `HEAD` no longer has `ensure_buffer_state`. The old call sites (`bound` taking the shadow, `done` transitioning `INDIRECT_ARGUMENT`) do not match `draw.rs` / `indirect.rs` here.
+- **Anti-TDR command-list chunking and mesh/budget caps** (`8a75883`, `6f99f75`, `1ca533d`). Those commits edited the same old in-place clamp shader (`BUDGET = 1<<22`, zero mesh groups above 65,535, cap valid groups at 4,096) and a simpler `execute` that submitted every list at once. Current `indirect.rs` in both trees already copies into scratch, saturates at `BUDGET = 1<<27`, empties ahead-of-draw garbage mesh records, and caps compute groups with `GROUPS`. Tests assert the 65,535 clamp and `1<<27`. Current VItoriaBr `submit` still batches the synchronous path's lists into one `ExecuteCommandLists` unless `VICTORY_GPU_TIMING` is on; the `late` path (the 3D preset) is one batch by design. Forcing one fence per list, or lowering `BUDGET`, would fight that code and its tests.
+- **`mesh_prologue` caps** (`bd33acc`, `911267c`). `mesh_prologue` in current VItoriaBr and this engine is the same function, including the lane-count cap when outputs do not fit in 32 KiB.
+- **LDS out-of-bounds reads/writes/atomics** (`a13a719`). Still present in VItoriaBr `ds` and absent here (the engine comment still says addresses are taken as in bounds). It is not a new function: the closure's type changes and every read, write, and atomic path in `ds` is rewritten. Left out with the other in-function `lower.rs` rewrites.
+- **Older memory-only `s_barrier` CFG walk** (`1ece3a6`, `808a209`). Superseded in both trees by `fence_only` plus `VICTORY_GROUP_SYNC`. This port uses that set; it does not paste the older walk back in.
+- **Cubemap `grads = 2`, byte/half LDS ops, `DYNAMIC = 1<<18`.** Already on this engine.

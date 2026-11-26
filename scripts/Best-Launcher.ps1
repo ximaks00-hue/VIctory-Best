@@ -99,8 +99,9 @@ $form.Controls.Add($buildProfile)
 
 $safe = New-Object Windows.Forms.CheckBox
 $safe.Text = 'Safe'; $safe.Location = New-Object Drawing.Point(270, 204); $safe.AutoSize = $true
+$safe.Checked = $true
 $safeTip = New-Object Windows.Forms.ToolTip
-$safeTip.SetToolTip($safe, 'Forces VICTORY_ASYNC_SUBMIT=0, FILL_WAIT=1, disables QUEUE2 / watch reservation. Prefer for stability (avoids ASYNC_SUBMIT UAF).')
+$safeTip.SetToolTip($safe, 'Default on. ASYNC_SUBMIT=0, FILL_WAIT=1, no QUEUE2 / watch reservation. Uncheck (= -Unsafe) for aggressive mid-risk until pin rewrite.')
 $form.Controls.Add($safe)
 
 $port = New-Object Windows.Forms.CheckBox
@@ -181,7 +182,7 @@ $run.Add_Click({
         if ($r -ne 'Yes') { return }
     }
     $args = @('-Exe', $exe.Text, '-Vendor', [string]$vendor.SelectedItem, '-Build', [string]$buildProfile.SelectedItem)
-    if ($safe.Checked) { $args += '-Safe' }
+    if ($safe.Checked) { $args += '-Safe' } else { $args += '-Unsafe' }
     if ($port.Checked) { $args += '-Port' }
     if ($residency.Checked) { $args += '-Residency' }
     if ($rt.Checked) { $args += '-RayTracing' }

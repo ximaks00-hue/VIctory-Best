@@ -1,37 +1,66 @@
-# Remaining fixes (FFI / Safe / OOM wave)
+# Remaining heavy ports — landed vs deferred
 
-Appended 2026-11-26. Companion to `_critical_triage.md`.
+Updated after writeback / PORT_JOURNAL / ambient / dead_on_edge pass.
 
-## Landed this wave
+## HEADs (this pass)
 
-| Item | Where |
-|---|---|
-| `host!` missing-export soft-fail | **Parent owns** `victory-hle` `files.rs` (OnceLock/`*mut` Sync fix in flight) — this wave left it alone |
-| `record_key` title-handle probe via `host::read_into` (12 B); key `0` on fail | `victory-gpu` `descriptor/host.rs` both |
-| `-Safe` → `VICTORY_ASYNC_SUBMIT=0` + `FILL_WAIT=1` + launcher tooltips | `scripts/play-best.ps1`, `Best-Launcher.ps1`, `COMPATIBILITY.md` |
-| Residency critical: prefetch 8 MiB, bake floor 384 MiB, `rebar_limit` half/off | `residency.rs` + `shadow::rebar_for` both |
-| RT / BVH remain opt-in (`-RayTracing` only) | play-best notes |
+| Tree | Commit | Note |
+| --- | --- | --- |
+| `engine/` (NVIDIA) | `03e1c06` writeback+sky; tip may be later (e.g. hle soft-fail) | |
+| `engine-amd/` | `791af3b` | writeback slice + Notes 64 + ambient sky |
 
-## Still open
+## A — Production writeback (`VICTORY_WRITEBACK=1`, default **off**)
 
-| Item | Notes |
-|---|---|
-| **ASYNC_SUBMIT UAF** | Deferred CPU steps still hold title addrs as `usize` when `VICTORY_ASYNC_SUBMIT≠0`. Mitigate with `-Safe`. Full pin / `title_memory_reading_range` writeback rewrite **not** done here (DexNom plan). |
-| **Device removal 0x887A0005** | Needs game dump + DRED playtest; not a code guess. |
-| **VICTORY_RAYS / BVH loss ~1.5m** | Keep RT off unless investigating; capture dump when enabling `-RayTracing`. |
-| **OOM 32 GiB** | `-Residency` + critical throttles help; still dump-needed if abort persists. |
-| **Fence Signal/wait warn** | Owned by other agent (`host.rs` / `fence.rs`) — do not collide. |
-| **fill_ahead / RTV ring** | Owned by other agent (`host.rs`) — do not collide. |
-| **Production writeback** | Deferred; tests only. |
+### Landed (NVIDIA `engine/`)
 
-## Safe / Residency cheat-sheet
+- `physical_spans` / `physical_changes` + test in `inplace.rs`
+- DexNom range `Mapping` in `watch.rs` (replaces process-wide `RwLock<()>`)
+- Production `mod writeback`; Remapping drop → remapped when flag on
+- Sync `hand_back` / `copy_back_with` Owners filter when flag on
+- `writeback::starting` before settle; `published` after sync hand_back
+- `writeback_math` tests kept
 
-```text
-.\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Safe
-.\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Residency
-.\scripts\Best-Launcher.ps1   # Safe / Residency / Ray tracing checkboxes
-```
+### Landed (AMD `engine-amd/`)
 
-- **Safe:** stability path — forces `ASYNC_SUBMIT=0` (no deferred-addr UAF), `FILL_WAIT=1` (NVIDIA).
-- **Residency:** 32 GiB hosts — `VICTORY_RESIDENCY=1`, REBAR 2048 (runtime-halved under critical commit), bake upload, levels on demand.
-- **Ray tracing:** leave unchecked unless you have a dump plan.
+- Same `writeback` module + sync Owners wire
+- `physical_*` wired from Remapping drop when flag on
+- **Range Mapping deferred** on AMD (keeps `RwLock<()>` + `came_back` / `CHANGES`); `title_memory_reading_range` pins globally
+
+### Deferred (both)
+
+- Relay / card-merge / `VICTORY_BACK_OWN_VIEW` still plant full spans
+- `blocked_by` / `needs_new_snapshot` stall hook (plan step 5)
+- Late-landing `writeback_owners` / `declare`
+
+## B — AMD PORT_GUARD / PORT_JOURNAL
+
+### Landed
+
+- Host-side PORT_GUARD planning / JOURNAL heaps (prior HEAD ~9008098)
+- **Notes([RwLock\<Shard\>; 64])** journal sharding; `VICTORY_PORT_JOURNAL=1` uses shared `note_shared` / hold path; off path notes under `journal_mut`
+- Port7 frame counts wired
+
+### Deferred
+
+- Claims / BUSY / GUARDS Mutex→RwLock / VIEWS kernel skip / `VICTORY_GUARD_HOT`
+- Full shared-lock fault/protect rewrite from xtx
+
+## C — Ambient sky (`VICTORY_AMBIENT_SKY`)
+
+### Landed (both engines)
+
+- `sky_settings` / `sky_drawn` / `SKY` / `SKY_IMAGE` beside Best estimate
+- Pipeline `draws_sky` + draw hooks
+- **Default off** (`unset` / `off`) until raise samples the sky; set `gain,least,power` to enable capture
+- `sky_for_raise()` ready; raise shader sample **deferred**
+
+## D — dead_on_edge
+
+### Deferred (both)
+
+Blocked by fill_phis / `live_edges` / `never_taken` / `konst` contract (see `docs/_marvisak_dead_on_edge_port.md`). Six-line kill alone would replace Best join filling / STRICT_JOINS. No half-port.
+
+## Checks
+
+- `CARGO_TARGET_DIR=C:\vt-eng` → `cargo check -p victory-gpu -p victory-shader` (NVIDIA): OK at writeback commit
+- `CARGO_TARGET_DIR=C:\vt-amd` → same for AMD: OK after Notes + writeback

@@ -3,7 +3,8 @@
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd -Port   # enable PORT_* (opt-in)
-#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Safe
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia          # Safe defaults (ASYNC_SUBMIT=0)
+#   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Unsafe  # aggressive mid-risk (UAF until pin rewrite)
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor amd -RayTracing
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Residency  # cool_fox pareto-ish
 #   .\scripts\play-best.ps1 -Exe <game.exe> -Vendor nvidia -Bake       # sync decoration bake uploads
@@ -20,7 +21,9 @@
 param(
     [Parameter(Mandatory)][string]$Exe,
     [ValidateSet('nvidia', 'amd', 'auto')][string]$Vendor = 'auto',
+    # Default Safe: ASYNC_SUBMIT UAF until pin rewrite. -Unsafe restores aggressive.
     [switch]$Safe,
+    [switch]$Unsafe,
     [switch]$RayTracing,
     [switch]$Port,
     [switch]$Residency,
@@ -29,6 +32,9 @@ param(
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [hashtable]$More = @{}
 )
+if ($Unsafe -and $Safe) { throw "Use either -Safe or -Unsafe, not both." }
+# Safe is the Best default; -Safe remains accepted as an explicit no-op affirm.
+$Safe = -not $Unsafe
 
 $Best = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
