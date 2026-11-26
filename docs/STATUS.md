@@ -13,7 +13,8 @@
 | GAME_DIR contract | **Ready** | `scripts/GameDir.ps1` (+ LinkExe for split dumps) |
 | GUI over Play | **Ready** | `Best-Launcher.ps1` → Play.ps1 |
 | In-game A/B measured | **Not ready** | Dump available; no Best cadence yet |
-| ASYNC_SUBMIT pin rewrite | **Not ready** | Mitigated by Safe |
+| ASYNC_SUBMIT pin rewrite | **Not ready** | Engines opt-in (`=1`); Safe default; pin rewrite still open |
+| ASYNC default-on UAF | **Fixed** | `5cc0883` / `7527055` — was on-unless-0 |
 | Single monorepo GPU crate | **Not ready** | Intent only — see ARCHITECTURE |
 | Root CI | **Not ready** | Nested engine gits |
 | Visual parity (shadows/RT GI) | **Not ready** | Sky capture only; raise/RT deferred |

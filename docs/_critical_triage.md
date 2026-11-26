@@ -7,7 +7,7 @@ HEADs at triage start: `77d8bd6` / `5983166`. Status after this wave below.
 | Item | Status |
 |---|---|
 | AMD HEAP_WORKER ignores SHOW_AFTER | **Landed** `bd60cac` — show-wave + defer publish (`_amd_show_after_worker_port.md`) |
-| Deferred raw pointers + ASYNC_SUBMIT UAF | **Mitigated** — Best **Safe by default** (`ASYNC_SUBMIT=0`); `-Unsafe` restores aggressive; full pin rewrite still open |
+| Deferred raw pointers + ASYNC_SUBMIT UAF | **Mitigated** — engines **opt-in** (`ASYNC_SUBMIT=1` only); Best Safe default; `-Unsafe` sets `=1`; AMD THIN no longer overrides `=0`; full pin rewrite still open |
 | AMD `Detached::release_tables` | **Already landed** `e0879e0` (report stale) |
 | SLOT_VIEWS on both | **Docs fixed** — AMD uses VIEW_ADDRESSES; COMPATIBILITY corrected |
 | Signature keep-console vs sort-by-register | **Open / by design** dual engines — document, do not unify blindly |
