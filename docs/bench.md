@@ -2,11 +2,14 @@
 
 Compare presets with the same save, same camera, warm pipeline cache.
 
+**Product entry:** `.\scripts\Play.ps1 -GameDir <dump>` (Safe + Residency + Series X by default).
+
 ## Setup
 
 1. Build: `.\scripts\build-best.ps1 -Vendor both -Build diag`
-2. Warm shaders once per engine (`victory.exe shaders …` / `victory.exe warm --used` — see engine README).
-3. Launch with `.\scripts\play-best.ps1`.
+2. Ensure GameDir has exe + payload (`-LinkExe` if split layout).
+3. Warm shaders once per backend (see engine README).
+4. Launch via `Play.ps1` (or GUI).
 
 ## Scenes
 
@@ -17,44 +20,43 @@ Compare presets with the same save, same camera, warm pipeline cache.
 | First boat mission | Water needs `VICTORY_TEXTURE_BACK=1` |
 | City street (standing) | AMD PORT A/B |
 
-## Metrics to capture
+## Metrics
 
-From log / fps box / Task Manager:
-
-- median / p95 frame time (world frames only)
+- median / p95 frame time (world frames)
 - draws / frame
 - private RAM + dedicated VRAM
 - dropped draws / pending pipelines
-- session length until crash or device removal (`0x887A0005`)
+- session length until crash or `0x887A0005`
 
 ## A/B pairs
 
-### NVIDIA (`engine` = victory-fork)
+> Safe is the **product default**. “Best aggressive” is `-Unsafe`, not bare Play.
+
+### NVIDIA
 
 | Arm | Command |
 |---|---|
-| A baseline Safe | `play-best.ps1 -Vendor nvidia -Safe` |
-| B Best | `play-best.ps1 -Vendor nvidia` |
+| A product Safe | `Play.ps1 -GameDir … -Vendor nvidia` |
+| B Unsafe | `Play.ps1 -GameDir … -Vendor nvidia -Unsafe` |
+| C Series S | `Play.ps1 -GameDir … -Vendor nvidia -SeriesS` |
+| D Recomp baseline | packaged pareto-residency exe on same GameDir |
 
-Expected (fork README, RTX 4070 boat): Best ≈ 8.5–9.5 fps vs ~6.2–6.7 without `HEAP_WORKER`.
-
-### AMD (`engine-amd` = 7900XTX)
+### AMD
 
 | Arm | Command |
 |---|---|
-| A no PORT | `play-best.ps1 -Vendor amd` |
-| B PORT | `play-best.ps1 -Vendor amd -Port` |
-
-Expected (7900XTX README, city street RT off): PORT ≈ 53 ms (~19 fps) vs 57–75 ms without.
+| A product Safe | `Play.ps1 -GameDir … -Vendor amd` |
+| B + PORT | `Play.ps1 -GameDir … -Vendor amd -Port` |
+| C Unsafe | `Play.ps1 -GameDir … -Vendor amd -Unsafe` |
 
 ## Record template
 
 ```
 date:
-engine: engine | engine-amd
+backend: engine | engine-amd
 commit:
 vendor / GPU / driver:
-preset: nvidia|amd (+Safe|+Port|+RayTracing)
+preset: Play defaults | Unsafe | Port | SeriesS | Recomp
 scene:
 median_ms:
 p95_ms:
@@ -62,5 +64,6 @@ fps:
 draws:
 ram_gb:
 vram_gb:
+removal: none | 0x887A0005 @ Xm
 notes:
 ```

@@ -46,6 +46,17 @@ function Test-VictoryGameFolderFiles {
     return $result
 }
 
+function Test-VictoryGameDirPayload {
+    param([string]$Folder)
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder -PathType Container)) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $Folder 'MicrosoftGame.Config') -PathType Leaf) { return $true }
+    if (Test-Path -LiteralPath (Join-Path $Folder 'gameos.xvd') -PathType Leaf) { return $true }
+    if (Get-ChildItem -LiteralPath $Folder -Filter '*.rpf' -File -ErrorAction SilentlyContinue | Select-Object -First 1) {
+        return $true
+    }
+    return $false
+}
+
 function Find-VictoryGameFolderIn {
     param(
         [string]$Root,
@@ -53,7 +64,10 @@ function Find-VictoryGameFolderIn {
     )
     if (-not $Root -or -not (Test-Path -LiteralPath $Root -PathType Container)) { return $null }
     $exe = Join-Path $Root $Script:VictoryGameExeName
-    if (Test-Path -LiteralPath $exe -PathType Leaf) { return $Root }
+    # Prefer complete GameDir (exe+payload); also accept payload-only dumps (LinkExe later).
+    if ((Test-Path -LiteralPath $exe -PathType Leaf) -or (Test-VictoryGameDirPayload $Root)) {
+        return $Root
+    }
     if ($Depth -le 0) { return $null }
     try {
         $entries = Get-ChildItem -LiteralPath $Root -Directory -ErrorAction Stop
